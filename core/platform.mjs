@@ -54,7 +54,7 @@ export function getDataDir() {
   }
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "agentic-patches");
   }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agentic-patches");
@@ -72,7 +72,7 @@ export function getAntigravityPatchDir() {
   }
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "antigravity-patch");
   }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
@@ -87,7 +87,7 @@ export function getAccountStateDir() {
   }
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
   }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
@@ -99,16 +99,13 @@ export function getAccountStateDir() {
 export function getBinDir() {
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
-  }
-  if (process.platform === "win32") {
-    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agentic-patches", "bin");
-  }
-  if (isAndroid()) {
     if (process.env.PREFIX && process.env.PREFIX.startsWith("/data/data/com.termux")) {
       return path.join(process.env.PREFIX, "bin");
     }
     return path.join(home, ".local", "bin");
+  }
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agentic-patches", "bin");
   }
   const localBin = path.join(home, ".local", "bin");
   const homeBin = path.join(home, "bin");
@@ -126,7 +123,7 @@ export function getClaudeStateDir() {
   }
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account");
   }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "claude-account");
@@ -149,7 +146,7 @@ export function discoverClaudeDesktopConfigDir() {
   }
   const home = getHome();
   if (isAndroid()) {
-    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "Claude");
   }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude");

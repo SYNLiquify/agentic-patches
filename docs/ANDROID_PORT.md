@@ -21,12 +21,18 @@ Path resolution on Android/Termux:
 
 ## Installing on Termux
 
+From a local checkout (or from the `feature/android-port` branch until merged to `main`):
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Fracital/agentic-patches/main/scripts/install-android.sh -o install-android.sh
+# Option A: from a local checkout
+bash ./scripts/install-android.sh --mcp-config "$HOME/.gemini/config/mcp_config.json"
+
+# Option B: fetch directly from the feature/android-port branch
+curl -fsSL https://raw.githubusercontent.com/Fracital/agentic-patches/feature/android-port/scripts/install-android.sh -o install-android.sh
 bash install-android.sh --mcp-config "$HOME/.gemini/config/mcp_config.json"
 ```
 
-The script is idempotent: it installs `nodejs`, `git`, and `android-tools` (`adb`) via `pkg`, clones/updates `$HOME/agentic-patches`, runs `npm install`, creates `$HOME/.config/agentic-patches` and `$HOME/.local/share/antigravity-patch`, and registers `host-desktop-mcp`, `host-diag-mcp`, `kali-mcp`, and `vibeos-mcp` in the target MCP config file.
+The script is idempotent: it installs `nodejs`, `git`, and `android-tools` (`adb`) via `pkg`, clones/updates `$HOME/agentic-patches`, runs `npm install`, creates `$HOME/.config/agentic-patches` and `$HOME/.local/share/antigravity-patch`, and registers `host-desktop-mcp`, `host-diag-mcp`, `kali-mcp`, and `vibeos-mcp` in the target MCP config file. `ADB_SERIAL` is omitted by default so single-device USB setups work out of the box; set `ADB_SERIAL=127.0.0.1:5555` before running the script if you want TCP adb persisted in `mcp_config.json`.
 
 ## ADB Setup (USB and TCP)
 
@@ -84,3 +90,13 @@ Optional loopback HTTP bridges (authenticated with Bearer token):
 | `patches/antigravity/index.mjs` (`app.asar` & ELF LS patches) | **Skipped cleanly** | Desktop Electron / ELF64 x86_64 only; skipped without error on Android |
 | `cosBridge.js` / `cosEmbedded.js` / `electron-chat-mcp` | **Unsupported** | Desktop Electron / X11 Chat-on-Steroids apps |
 | `kali-mcp` / `agent-mail-mcp` / `stomp-mcp` | **Works** | Pure Node.js built-ins, zero native deps |
+
+## ADB Backend vs. APK-Level Patching (Morphe)
+
+- **ADB Backend (this port):** Drives an existing, unmodified installed Android app from outside via `adb` (`screencap`, `input`, `dumpsys`, `logcat`, `pm`, `am`). It requires **no root** and **no APK repackaging**, so the app's original cryptographic signature and Play/OEM trust chain stay intact.
+- **APK-Level Patching (Morphe):** Modifies the APK/app binary itself so patched behavior is intrinsic inside the app process without needing an external `adb` bridge. However, modifying an APK requires repackaging and re-signing it, which breaks the original app signature (preventing in-place updates from the original signer and potentially triggering signature/integrity checks).
+
+## Emulator / TCG Timeout Notes
+
+On software-emulated Android VMs (such as single-core QEMU TCG without WHPX/AEHD), `adb` shell and `screencap` calls are significantly slower than on real hardware. The Android backend therefore uses Android-specific timeouts (`60s` for `screencap`, `30s` for shell/`dumpsys`/`logcat` commands) and runs diagnostic collectors sequentially rather than in parallel so a single-core guest does not thrash. Desktop Linux/macOS/Windows timeouts are unchanged.
+

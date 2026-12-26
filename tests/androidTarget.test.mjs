@@ -4,12 +4,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getPlatform, isAndroid } from "../core/platform.mjs";
+import {
+  discoverClaudeDesktopConfigDir,
+  getAccountStateDir,
+  getAntigravityPatchDir,
+  getBinDir,
+  getClaudeStateDir,
+  getConfigDir,
+  getDataDir,
+  getPlatform,
+  isAndroid,
+} from "../core/platform.mjs";
 import {
   buildAdbArgs,
   detectDesktopBackends,
   detectSessionInfo,
   escapeAdbInputText,
+  escapeAdbShellArg,
   isAndroidRuntime as isDesktopAndroid,
 } from "../patches/host-desktop-mcp/backend.mjs";
 import {
@@ -60,11 +71,62 @@ test("host-desktop-mcp selects android-adb backend on Termux/Android env and bui
   assert.deepEqual(buildAdbArgs({}, ["shell", "wm", "size"]), ["shell", "wm", "size"]);
 });
 
-test("escapeAdbInputText converts spaces to %s and escapes shell metacharacters", () => {
+test("core/platform.mjs returns distinct, correct Android/Termux directories for every path helper", () => {
+  const keys = [
+    "TERMUX_VERSION",
+    "PREFIX",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "AGENTIC_PATCHES_CONFIG_DIR",
+    "AGENTIC_PATCHES_DATA_DIR",
+    "AGY_PATCH_DIR",
+    "AGY_STATE_DIR",
+    "CLAUDE_ACCOUNT_STATE_DIR",
+    "CLAUDE_STATE_DIR",
+    "CLAUDE_DESKTOP_CONFIG_DIR",
+  ];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    process.env.TERMUX_VERSION = "0.118.1";
+    process.env.HOME = "/data/data/com.termux/files/home";
+    process.env.PREFIX = "/data/data/com.termux/files/usr";
+
+    const cfg = getConfigDir();
+    const data = getDataDir();
+    const agyPatch = getAntigravityPatchDir();
+    const acctState = getAccountStateDir();
+    const bin = getBinDir();
+    const claudeState = getClaudeStateDir();
+    const claudeCfg = discoverClaudeDesktopConfigDir();
+
+    assert.equal(cfg, path.join("/data/data/com.termux/files/home", ".config", "agentic-patches"));
+    assert.equal(data, path.join("/data/data/com.termux/files/home", ".local", "share", "agentic-patches"));
+    assert.equal(agyPatch, path.join("/data/data/com.termux/files/home", ".local", "share", "antigravity-patch"));
+    assert.equal(acctState, path.join("/data/data/com.termux/files/home", ".local", "state", "agy-account"));
+    assert.equal(bin, path.join("/data/data/com.termux/files/usr", "bin"));
+    assert.equal(claudeState, path.join("/data/data/com.termux/files/home", ".local", "state", "claude-account"));
+    assert.equal(claudeCfg, path.join("/data/data/com.termux/files/home", ".config", "Claude"));
+
+    // Distinctness check: prevents copy-paste collapse across config/data/state/bin helpers.
+    assert.equal(new Set([cfg, data, acctState, bin]).size, 4);
+    assert.equal(new Set([cfg, data, agyPatch, acctState, bin, claudeState, claudeCfg]).size, 7);
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+
+test("escapeAdbInputText and escapeAdbShellArg neutralize spaces and shell metacharacters", () => {
   assert.equal(escapeAdbInputText("hello world"), "hello%sworld");
   assert.equal(escapeAdbInputText("a&b;c|d$e"), "a\\&b\\;c\\|d\\$e");
   assert.equal(escapeAdbInputText("foo (bar) 'baz' \"qux\""), "foo%s\\(bar\\)%s\\'baz\\'%s\\\"qux\\\"");
   assert.equal(escapeAdbInputText("echo `id` > /tmp/x"), "echo%s\\`id\\`%s\\>%s/tmp/x");
+  assert.equal(escapeAdbShellArg("hello world & $(id); it's"), "'hello world & $(id); it'\\''s'");
 });
 
 test("host-desktop-mcp and host-diag-mcp android backends handle binary PNG screencap and Android diag collectors", () => {

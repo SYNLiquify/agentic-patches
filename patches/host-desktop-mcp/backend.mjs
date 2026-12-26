@@ -37,6 +37,14 @@ export function escapeAdbInputText(text) {
     .replace(/ /g, "%s");
 }
 
+/** Safely single-quote a string argument for `adb shell <cmd> <arg>` (e.g. `cmd clipboard set`). */
+export function escapeAdbShellArg(text) {
+  return `'${String(text ?? "").replace(/'/g, "'\\''")}'`;
+}
+
+export const ANDROID_SCREENSHOT_TIMEOUT_MS = 60_000;
+export const ANDROID_CMD_TIMEOUT_MS = 30_000;
+
 const ANDROID_KEYCODE_MAP = {
   Return: 66,
   Escape: 111,
@@ -474,7 +482,7 @@ async function probeScreenGeometry(env = process.env) {
     let density = null;
     try {
       const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "size"]), {
-        timeout: 4000,
+        timeout: ANDROID_CMD_TIMEOUT_MS,
         env,
         windowsHide: true,
       });
@@ -485,7 +493,7 @@ async function probeScreenGeometry(env = process.env) {
     } catch {}
     try {
       const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "density"]), {
-        timeout: 4000,
+        timeout: ANDROID_CMD_TIMEOUT_MS,
         env,
         windowsHide: true,
       });
@@ -495,7 +503,7 @@ async function probeScreenGeometry(env = process.env) {
     if (outputs.length === 0) {
       try {
         const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "dumpsys", "window", "displays"]), {
-          timeout: 4000,
+          timeout: ANDROID_CMD_TIMEOUT_MS,
           env,
           windowsHide: true,
         });
@@ -1000,7 +1008,7 @@ export class HostDesktopBackend {
     const { name, bin } = backends.screenshot;
     if (name === "android-adb") {
       const { stdout } = await execFileAsync(bin, buildAdbArgs(this.env, ["exec-out", "screencap", "-p"]), {
-        timeout: 15000,
+        timeout: ANDROID_SCREENSHOT_TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
         encoding: "buffer",
         env: this.env,
@@ -1057,7 +1065,7 @@ export class HostDesktopBackend {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "motionevent", "MOVE", String(px), String(py)]),
-          { timeout: 10000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       } catch {}
     } else if (name === "powershell-win32") {
@@ -1105,7 +1113,7 @@ export class HostDesktopBackend {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "tap", String(px), String(py)]),
-          { timeout: 10000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
     } else if (name === "powershell-win32") {
@@ -1159,7 +1167,7 @@ export class HostDesktopBackend {
       await execFileAsync(
         bin,
         buildAdbArgs(this.env, ["shell", "input", "swipe", String(ax), String(ay), String(bx), String(by), "300"]),
-        { timeout: 10000, env: this.env, windowsHide: true }
+        { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
       );
     } else if (name === "powershell-win32") {
       await execFileAsync(
@@ -1218,7 +1226,7 @@ export class HostDesktopBackend {
       await execFileAsync(
         bin,
         buildAdbArgs(this.env, ["shell", "input", "swipe", String(sx), String(sy), String(sx), String(ey), "250"]),
-        { timeout: 10000, env: this.env, windowsHide: true }
+        { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
       );
     } else if (name === "powershell-win32") {
       const wheelDelta = (deltaY > 0 ? -120 : 120) * steps;
@@ -1258,14 +1266,14 @@ export class HostDesktopBackend {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "text", escaped]),
-          { timeout: 15000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
       if (submit) {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "keyevent", "66"]),
-          { timeout: 10000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
     } else if (name === "powershell-win32") {
@@ -1319,13 +1327,13 @@ export class HostDesktopBackend {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "keyevent", String(code)]),
-          { timeout: 10000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       } else if (parsed.key.length === 1) {
         await execFileAsync(
           bin,
           buildAdbArgs(this.env, ["shell", "input", "text", escapeAdbInputText(parsed.key)]),
-          { timeout: 10000, env: this.env, windowsHide: true }
+          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       } else {
         throw new Error(`Unsupported Android keyevent: ${parsed.key}`);
@@ -1415,14 +1423,14 @@ export class HostDesktopBackend {
     if (name === "android-adb") {
       try {
         ({ stdout } = await execFileAsync(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
-          timeout: 5000,
+          timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
         }));
       } catch (err) {
         const termuxGet = findBinary("termux-clipboard-get", this.env);
         if (termuxGet) {
-          ({ stdout } = await execFileAsync(termuxGet, [], { timeout: 5000, env: this.env }));
+          ({ stdout } = await execFileAsync(termuxGet, [], { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env }));
         } else {
           throw new Error(`Android clipboard get failed (cmd clipboard unsupported and termux-clipboard-get not installed): ${err?.message || err}`);
         }
@@ -1457,8 +1465,8 @@ export class HostDesktopBackend {
     const { name, copyBin } = backends.clipboard;
     if (name === "android-adb") {
       try {
-        await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", text]), {
-          timeout: 5000,
+        await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", escapeAdbShellArg(text)]), {
+          timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
         });
@@ -1504,7 +1512,7 @@ export class HostDesktopBackend {
       await execFileAsync(
         bin,
         buildAdbArgs(this.env, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]),
-        { timeout: 10000, env: this.env, windowsHide: true }
+        { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
       );
       return { ok: true, launcher: "android-adb", url, pid: null };
     }

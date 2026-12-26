@@ -105,14 +105,15 @@ const servers = {
 };
 
 for (const [name, args] of Object.entries(servers)) {
-  cfg.mcpServers[name] = {
-    command: nodeBin,
-    args,
-    env: {
-      ...(cfg.mcpServers[name]?.env || {}),
-      ADB_SERIAL: cfg.mcpServers[name]?.env?.ADB_SERIAL || "127.0.0.1:5555",
-    },
-  };
+  const existingEnv = { ...(cfg.mcpServers[name]?.env || {}) };
+  if (process.env.ADB_SERIAL && !existingEnv.ADB_SERIAL) {
+    existingEnv.ADB_SERIAL = process.env.ADB_SERIAL;
+  }
+  const entry = { command: nodeBin, args };
+  if (Object.keys(existingEnv).length > 0) {
+    entry.env = existingEnv;
+  }
+  cfg.mcpServers[name] = entry;
 }
 
 const tmp = `${configPath}.tmp.${process.pid}`;

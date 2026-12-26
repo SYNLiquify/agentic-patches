@@ -37,10 +37,15 @@ export function buildDiagAdbArgs(env = process.env, args = []) {
   return serial ? ["-s", String(serial).trim(), ...args] : [...args];
 }
 
+export const ANDROID_DIAG_TIMEOUT_MS = 30_000;
+
 function execAndroidShell(shellArgs = [], opts = {}) {
   const env = opts.env || process.env;
   const adbBin = env.ADB_BIN || "adb";
-  return execReadOnly(adbBin, buildDiagAdbArgs(env, ["shell", ...shellArgs]), opts);
+  return execReadOnly(adbBin, buildDiagAdbArgs(env, ["shell", ...shellArgs]), {
+    timeout: ANDROID_DIAG_TIMEOUT_MS,
+    ...opts,
+  });
 }
 
 export const DEFAULT_DIAG_BRIDGE_PORT = 17421;
@@ -225,16 +230,15 @@ export async function collectDiagPing() {
 
 export async function collectSystemHealth() {
   if (isAndroidRuntime()) {
-    const [model, release, abi, up, load, mem, disk, battery] = await Promise.all([
-      execAndroidShell(["getprop", "ro.product.model"]),
-      execAndroidShell(["getprop", "ro.build.version.release"]),
-      execAndroidShell(["getprop", "ro.product.cpu.abi"]),
-      execAndroidShell(["uptime"]),
-      execAndroidShell(["cat", "/proc/loadavg"]),
-      execAndroidShell(["head", "-n", "12", "/proc/meminfo"]),
-      execAndroidShell(["df", "-h", "/data"]),
-      execAndroidShell(["dumpsys", "battery"]),
-    ]);
+    // Run sequentially so single-core TCG Android emulators do not thrash.
+    const model = await execAndroidShell(["getprop", "ro.product.model"]);
+    const release = await execAndroidShell(["getprop", "ro.build.version.release"]);
+    const abi = await execAndroidShell(["getprop", "ro.product.cpu.abi"]);
+    const up = await execAndroidShell(["uptime"]);
+    const load = await execAndroidShell(["cat", "/proc/loadavg"]);
+    const mem = await execAndroidShell(["head", "-n", "12", "/proc/meminfo"]);
+    const disk = await execAndroidShell(["df", "-h", "/data"]);
+    const battery = await execAndroidShell(["dumpsys", "battery"]);
     return {
       ok: true,
       hostname: os.hostname(),
@@ -314,14 +318,13 @@ export async function collectSystemHealth() {
 
 export async function collectNetworkDiag() {
   if (isAndroidRuntime()) {
-    const [addrs, routes, listeners, dns1, dns2, conn] = await Promise.all([
-      execAndroidShell(["ip", "-4", "addr"]),
-      execAndroidShell(["ip", "-4", "route"]),
-      execAndroidShell(["ss", "-tln"]).then((r) => (r.ok ? r : execAndroidShell(["netstat", "-tln"]))),
-      execAndroidShell(["getprop", "net.dns1"]),
-      execAndroidShell(["getprop", "net.dns2"]),
-      execAndroidShell(["dumpsys", "connectivity"]),
-    ]);
+    const addrs = await execAndroidShell(["ip", "-4", "addr"]);
+    const routes = await execAndroidShell(["ip", "-4", "route"]);
+    let listeners = await execAndroidShell(["ss", "-tln"]);
+    if (!listeners.ok) listeners = await execAndroidShell(["netstat", "-tln"]);
+    const dns1 = await execAndroidShell(["getprop", "net.dns1"]);
+    const dns2 = await execAndroidShell(["getprop", "net.dns2"]);
+    const conn = await execAndroidShell(["dumpsys", "connectivity"]);
     return {
       ok: true,
       hostname: os.hostname(),
@@ -397,11 +400,9 @@ export async function collectNetworkDiag() {
 
 export async function collectAntigravityDiag() {
   if (isAndroidRuntime()) {
-    const [pkgs, acts, logcat] = await Promise.all([
-      execAndroidShell(["pm", "list", "packages", "-3"]),
-      execAndroidShell(["dumpsys", "activity", "activities"]),
-      execAndroidShell(["logcat", "-d", "-t", "30"]),
-    ]);
+    const pkgs = await execAndroidShell(["pm", "list", "packages", "-3"]);
+    const acts = await execAndroidShell(["dumpsys", "activity", "activities"]);
+    const logcat = await execAndroidShell(["logcat", "-d", "-t", "30"]);
     const resumed = (acts.output || "")
       .split(/\r?\n/)
       .filter((l) => /mResumedActivity|topResumedActivity|mFocusedApp/i.test(l))
@@ -545,10 +546,8 @@ export async function collectLogsDiag(params = {}) {
 
 export async function collectServicesDiag(params = {}) {
   if (isAndroidRuntime()) {
-    const [svcList, actSvc] = await Promise.all([
-      execAndroidShell(["service", "list"]),
-      execAndroidShell(["dumpsys", "activity", "services"]),
-    ]);
+    const svcList = await execAndroidShell(["service", "list"]);
+    const actSvc = await execAndroidShell(["dumpsys", "activity", "services"]);
     const out = {
       ok: true,
       hostname: os.hostname(),
