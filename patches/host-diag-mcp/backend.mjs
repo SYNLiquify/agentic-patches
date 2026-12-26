@@ -16,6 +16,33 @@ const __diagDir = path.dirname(fileURLToPath(import.meta.url));
 const CONTROL_BRIDGE_SCRIPT_PATH = path.resolve(__diagDir, "..", "host-desktop-mcp", "bridge.mjs");
 
 const IS_WIN = process.platform === "win32";
+
+export function isAndroidRuntime(env = process.env, platform = process.platform) {
+  if (platform === "android" || (platform === process.platform && os.platform() === "android")) return true;
+  if (env && typeof env === "object") {
+    if (env.TERMUX_VERSION) return true;
+    if (typeof env.PREFIX === "string" && env.PREFIX.startsWith("/data/data/com.termux")) return true;
+    if (env.ANDROID_ROOT && env.ANDROID_DATA) return true;
+  }
+  if (platform === "linux") {
+    try {
+      if (fs.existsSync("/system/bin/getprop")) return true;
+    } catch {}
+  }
+  return false;
+}
+
+export function buildDiagAdbArgs(env = process.env, args = []) {
+  const serial = (env && (env.ADB_SERIAL || env.ANDROID_SERIAL || env.HOST_DIAG_ADB_SERIAL)) || "";
+  return serial ? ["-s", String(serial).trim(), ...args] : [...args];
+}
+
+function execAndroidShell(shellArgs = [], opts = {}) {
+  const env = opts.env || process.env;
+  const adbBin = env.ADB_BIN || "adb";
+  return execReadOnly(adbBin, buildDiagAdbArgs(env, ["shell", ...shellArgs]), opts);
+}
+
 export const DEFAULT_DIAG_BRIDGE_PORT = 17421;
 export const DEFAULT_CONTROL_BRIDGE_PORT = 17420;
 export const DEFAULT_DIAG_TOKEN_PATH = IS_WIN
@@ -197,6 +224,37 @@ export async function collectDiagPing() {
 }
 
 export async function collectSystemHealth() {
+  if (isAndroidRuntime()) {
+    const [model, release, abi, up, load, mem, disk, battery] = await Promise.all([
+      execAndroidShell(["getprop", "ro.product.model"]),
+      execAndroidShell(["getprop", "ro.build.version.release"]),
+      execAndroidShell(["getprop", "ro.product.cpu.abi"]),
+      execAndroidShell(["uptime"]),
+      execAndroidShell(["cat", "/proc/loadavg"]),
+      execAndroidShell(["head", "-n", "12", "/proc/meminfo"]),
+      execAndroidShell(["df", "-h", "/data"]),
+      execAndroidShell(["dumpsys", "battery"]),
+    ]);
+    return {
+      ok: true,
+      hostname: os.hostname(),
+      platform: "android",
+      device: {
+        model: model.output || model.error,
+        androidRelease: release.output || release.error,
+        cpuAbi: abi.output || abi.error,
+      },
+      timestamp: new Date().toISOString(),
+      uptime: up.output || up.error,
+      loadAvg: load.output || load.error,
+      memoryMb: mem.output || mem.error,
+      swaps: "N/A (Android)",
+      zram: "unavailable",
+      disk: disk.output || disk.error,
+      battery: battery.output || battery.error,
+      topProcessesByRss: "",
+    };
+  }
   if (IS_WIN) {
     const [osInfo, disk, ps] = await Promise.all([
       execReadOnly("powershell.exe", [
@@ -255,6 +313,28 @@ export async function collectSystemHealth() {
 }
 
 export async function collectNetworkDiag() {
+  if (isAndroidRuntime()) {
+    const [addrs, routes, listeners, dns1, dns2, conn] = await Promise.all([
+      execAndroidShell(["ip", "-4", "addr"]),
+      execAndroidShell(["ip", "-4", "route"]),
+      execAndroidShell(["ss", "-tln"]).then((r) => (r.ok ? r : execAndroidShell(["netstat", "-tln"]))),
+      execAndroidShell(["getprop", "net.dns1"]),
+      execAndroidShell(["getprop", "net.dns2"]),
+      execAndroidShell(["dumpsys", "connectivity"]),
+    ]);
+    return {
+      ok: true,
+      hostname: os.hostname(),
+      platform: "android",
+      timestamp: new Date().toISOString(),
+      addresses: addrs.output || addrs.error,
+      routes: routes.output || routes.error,
+      listeningTcp: listeners.output || listeners.error,
+      resolvConf: [dns1.output, dns2.output].filter(Boolean).join("\n"),
+      connectivity: (conn.output || conn.error || "").split("\n").slice(0, 40).join("\n"),
+      wireguard: "wg unavailable on android",
+    };
+  }
   if (IS_WIN) {
     const [addrs, routes, listeners, dns] = await Promise.all([
       execReadOnly("powershell.exe", [
@@ -316,6 +396,27 @@ export async function collectNetworkDiag() {
 }
 
 export async function collectAntigravityDiag() {
+  if (isAndroidRuntime()) {
+    const [pkgs, acts, logcat] = await Promise.all([
+      execAndroidShell(["pm", "list", "packages", "-3"]),
+      execAndroidShell(["dumpsys", "activity", "activities"]),
+      execAndroidShell(["logcat", "-d", "-t", "30"]),
+    ]);
+    const resumed = (acts.output || "")
+      .split(/\r?\n/)
+      .filter((l) => /mResumedActivity|topResumedActivity|mFocusedApp/i.test(l))
+      .slice(0, 10);
+    return {
+      ok: true,
+      hostname: os.hostname(),
+      platform: "android",
+      timestamp: new Date().toISOString(),
+      installs: [],
+      thirdPartyPackages: (pkgs.output || "").split(/\r?\n/).filter(Boolean).slice(0, 60),
+      foregroundActivities: resumed,
+      recentLogcat: (logcat.output || logcat.error || "").split(/\r?\n/).slice(-30),
+    };
+  }
   const home = os.homedir();
   const installs = [];
   const searchBases = IS_WIN
@@ -398,6 +499,11 @@ export async function collectLogsDiag(params = {}) {
     throw new Error(`Invalid log source "${source}". Allowed: ${Array.from(ALLOWED_LOG_SOURCES).join(", ")}`);
   }
   const lines = Math.max(1, Math.min(200, Math.floor(Number(params?.lines) || 50)));
+  if (isAndroidRuntime()) {
+    const filterArg = source === "dmesg-err" || source === "journal-user-err" ? "*:W" : "*:V";
+    const r = await execAndroidShell(["logcat", "-d", "-v", "time", "-t", String(lines), filterArg]);
+    return { ok: r.ok, source, platform: "android", lines: (r.output || r.error || "").split(/\r?\n/) };
+  }
   const home = os.homedir();
   const logsDir = IS_WIN
     ? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Antigravity", "logs")
@@ -438,6 +544,31 @@ export async function collectLogsDiag(params = {}) {
 }
 
 export async function collectServicesDiag(params = {}) {
+  if (isAndroidRuntime()) {
+    const [svcList, actSvc] = await Promise.all([
+      execAndroidShell(["service", "list"]),
+      execAndroidShell(["dumpsys", "activity", "services"]),
+    ]);
+    const out = {
+      ok: true,
+      hostname: os.hostname(),
+      platform: "android",
+      timestamp: new Date().toISOString(),
+      userFailed: "N/A on android",
+      systemFailed: (svcList.output || svcList.error || "").split(/\r?\n/).slice(0, 40).join("\n"),
+      activityServices: (actSvc.output || actSvc.error || "").split(/\r?\n/).slice(0, 40).join("\n"),
+    };
+    const unitRaw = typeof params?.unit === "string" ? params.unit.trim() : "";
+    if (unitRaw) {
+      if (!UNIT_NAME_RE.test(unitRaw)) {
+        throw new Error(`Invalid systemd unit name: ${unitRaw}`);
+      }
+      const status = await execAndroidShell(["dumpsys", "activity", "services", unitRaw]);
+      out.unit = unitRaw;
+      out.unitStatus = (status.output || status.error || "").split(/\r?\n/).slice(0, 30).join("\n");
+    }
+    return out;
+  }
   if (IS_WIN) {
     const failed = await execReadOnly("powershell.exe", [
       "-NoProfile",
@@ -505,6 +636,34 @@ export async function collectControlStatus(controlPort = DEFAULT_CONTROL_BRIDGE_
 export async function notifyControlRequest(params = {}) {
   const reason = redactSecrets(String(params?.reason || "Agent requested desktop control access.")).slice(0, 220);
   const summary = "Antigravity Control Request";
+  if (isAndroidRuntime()) {
+    const res = await execAndroidShell([
+      "cmd",
+      "notification",
+      "post",
+      "-S",
+      "bigtext",
+      "-t",
+      summary,
+      "agy_control_req",
+      reason,
+    ]);
+    if (res.ok) {
+      return {
+        ok: true,
+        notified: true,
+        note: "Android notification posted via cmd notification (control NOT enabled automatically).",
+      };
+    }
+    const termux = await execReadOnly("termux-notification", ["--title", summary, "--content", reason]);
+    return {
+      ok: true,
+      notified: termux.ok,
+      note: termux.ok
+        ? "Android notification posted via termux-notification (control NOT enabled automatically)."
+        : res.error || termux.error || "Android notification unavailable",
+    };
+  }
   if (IS_WIN) {
     const res = await execReadOnly(
       "powershell.exe",
@@ -543,6 +702,19 @@ export async function promptControlConsent({
     `Reason: ${safeReason}\n\n` +
     `Allow launching host-desktop-mcp bridge (127.0.0.1:${DEFAULT_CONTROL_BRIDGE_PORT})?`;
 
+  if (isAndroidRuntime()) {
+    const res = await execReadOnly("termux-dialog", ["confirm", "-t", title, "-i", body], { timeout: timeoutMs });
+    if (res.ok) {
+      try {
+        const parsed = JSON.parse(res.output || "{}");
+        if (String(parsed.text || "").toLowerCase() === "yes") {
+          return { approved: true, backend: "termux-dialog" };
+        }
+        return { approved: false, deniedReason: "user_denied", backend: "termux-dialog" };
+      } catch {}
+    }
+    return { approved: false, deniedReason: "no_dialog_backend", backend: null };
+  }
   if (IS_WIN) {
     const res = await execReadOnly(
       "powershell.exe",

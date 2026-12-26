@@ -9,6 +9,55 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 const IS_WIN = process.platform === "win32";
+
+export function isAndroidRuntime(env = process.env, platform = process.platform) {
+  if (platform === "android" || (platform === process.platform && os.platform() === "android")) return true;
+  if (env && typeof env === "object") {
+    if (env.TERMUX_VERSION) return true;
+    if (typeof env.PREFIX === "string" && env.PREFIX.startsWith("/data/data/com.termux")) return true;
+    if (env.ANDROID_ROOT && env.ANDROID_DATA) return true;
+  }
+  if (platform === "linux") {
+    try {
+      if (fs.existsSync("/system/bin/getprop")) return true;
+    } catch {}
+  }
+  return false;
+}
+
+export function buildAdbArgs(env = process.env, args = []) {
+  const serial = (env && (env.ADB_SERIAL || env.ANDROID_SERIAL || env.HOST_DESKTOP_ADB_SERIAL)) || "";
+  return serial ? ["-s", String(serial).trim(), ...args] : [...args];
+}
+
+/** Escape arbitrary text for `adb shell input text <escaped>`. Spaces become %s and shell metacharacters are backslash-escaped. */
+export function escapeAdbInputText(text) {
+  return String(text ?? "")
+    .replace(/([\\'"`$&|;<>()[\]{}*?~#!])/g, "\\$1")
+    .replace(/ /g, "%s");
+}
+
+const ANDROID_KEYCODE_MAP = {
+  Return: 66,
+  Escape: 111,
+  Tab: 61,
+  BackSpace: 67,
+  Delete: 112,
+  space: 62,
+  Up: 19,
+  Down: 20,
+  Left: 21,
+  Right: 22,
+  Home: 122,
+  End: 123,
+  Page_Up: 92,
+  Page_Down: 93,
+  back: 4,
+  home: 3,
+  recents: 187,
+  menu: 82,
+};
+
 export const DEFAULT_BRIDGE_PORT = 17420;
 export const DEFAULT_FIREFOX_BIDI_URL = process.env.FIREFOX_BIDI_URL || "http://127.0.0.1:9222";
 export const DEFAULT_SCREENSHOT_DIR = path.join(os.tmpdir(), "host-desktop-mcp");
@@ -74,6 +123,17 @@ export function findBinary(names, env = process.env) {
 }
 
 export function detectSessionInfo(env = process.env) {
+  if (isAndroidRuntime(env) && !env.WAYLAND_DISPLAY && !env.DISPLAY && !env.XDG_SESSION_TYPE) {
+    return {
+      hostname: os.hostname(),
+      platform: "android",
+      sessionType: "android-adb",
+      desktopEnv: "Android",
+      display: null,
+      waylandDisplay: null,
+      hasLocalDisplay: true,
+    };
+  }
   if (IS_WIN && !env.WAYLAND_DISPLAY && !env.DISPLAY && !env.XDG_SESSION_TYPE) {
     return {
       hostname: os.hostname(),
@@ -105,6 +165,17 @@ export function detectSessionInfo(env = process.env) {
 }
 
 export function detectDesktopBackends(env = process.env) {
+  if (isAndroidRuntime(env)) {
+    const adb = findBinary(["adb", "adb.exe"], env) || "adb";
+    return {
+      screenshot: { name: "android-adb", bin: adb },
+      pointer: { name: "android-adb", bin: adb },
+      keyboard: { name: "android-adb", bin: adb },
+      clipboard: { name: "android-adb", pasteBin: adb, copyBin: adb },
+      launcher: { name: "android-adb", bin: adb },
+      firefox: null,
+    };
+  }
   if (IS_WIN) {
     const ps = "powershell.exe";
     return {
@@ -398,6 +469,47 @@ function runWithStdin(bin, args, input, opts = {}) {
 
 async function probeScreenGeometry(env = process.env) {
   const outputs = [];
+  if (isAndroidRuntime(env)) {
+    const adb = findBinary(["adb", "adb.exe"], env) || "adb";
+    let density = null;
+    try {
+      const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "size"]), {
+        timeout: 4000,
+        env,
+        windowsHide: true,
+      });
+      const overrideM = String(stdout || "").match(/Override size:\s*(\d+)x(\d+)/i);
+      const physM = String(stdout || "").match(/Physical size:\s*(\d+)x(\d+)/i);
+      const m = overrideM || physM;
+      if (m) outputs.push({ width: Number(m[1]), height: Number(m[2]), source: "android-wm" });
+    } catch {}
+    try {
+      const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "density"]), {
+        timeout: 4000,
+        env,
+        windowsHide: true,
+      });
+      const dm = String(stdout || "").match(/(?:Override|Physical) density:\s*(\d+)/i);
+      if (dm) density = Number(dm[1]);
+    } catch {}
+    if (outputs.length === 0) {
+      try {
+        const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "dumpsys", "window", "displays"]), {
+          timeout: 4000,
+          env,
+          windowsHide: true,
+        });
+        const dm = String(stdout || "").match(/cur=(\d+)x(\d+)/);
+        if (dm) outputs.push({ width: Number(dm[1]), height: Number(dm[2]), source: "android-dumpsys" });
+      } catch {}
+    }
+    return {
+      width: outputs[0]?.width ?? null,
+      height: outputs[0]?.height ?? null,
+      density,
+      outputs,
+    };
+  }
   if (IS_WIN) {
     try {
       const { stdout } = await execFileAsync(
@@ -886,7 +998,16 @@ export class HostDesktopBackend {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
 
     const { name, bin } = backends.screenshot;
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      const { stdout } = await execFileAsync(bin, buildAdbArgs(this.env, ["exec-out", "screencap", "-p"]), {
+        timeout: 15000,
+        maxBuffer: 32 * 1024 * 1024,
+        encoding: "buffer",
+        env: this.env,
+        windowsHide: true,
+      });
+      fs.writeFileSync(targetPath, stdout);
+    } else if (name === "powershell-win32") {
       await execFileAsync(
         bin,
         [
@@ -931,7 +1052,15 @@ export class HostDesktopBackend {
     const px = Math.round(x);
     const py = Math.round(y);
     const { name, bin } = this._requirePointer();
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      try {
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "motionevent", "MOVE", String(px), String(py)]),
+          { timeout: 10000, env: this.env, windowsHide: true }
+        );
+      } catch {}
+    } else if (name === "powershell-win32") {
       await execFileAsync(
         bin,
         [
@@ -971,7 +1100,15 @@ export class HostDesktopBackend {
     }
 
     const { name, bin } = this._requirePointer();
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      for (let i = 0; i < count; i++) {
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "tap", String(px), String(py)]),
+          { timeout: 10000, env: this.env, windowsHide: true }
+        );
+      }
+    } else if (name === "powershell-win32") {
       const down = btn === "left" ? "0x0002" : btn === "right" ? "0x0008" : "0x0020";
       const up = btn === "left" ? "0x0004" : btn === "right" ? "0x0010" : "0x0040";
       await execFileAsync(
@@ -1018,7 +1155,13 @@ export class HostDesktopBackend {
     const bx = Math.round(x2);
     const by = Math.round(y2);
     const { name, bin } = this._requirePointer();
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      await execFileAsync(
+        bin,
+        buildAdbArgs(this.env, ["shell", "input", "swipe", String(ax), String(ay), String(bx), String(by), "300"]),
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "powershell-win32") {
       await execFileAsync(
         bin,
         [
@@ -1067,7 +1210,17 @@ export class HostDesktopBackend {
     }
     const steps = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100) || 1));
     const wheelDir = deltaY > 0 ? -steps : steps;
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      const sx = typeof x === "number" ? Math.round(x) : 540;
+      const sy = typeof y === "number" ? Math.round(y) : 960;
+      const dist = Math.min(600, Math.max(120, Math.abs(Math.round(deltaY))));
+      const ey = deltaY > 0 ? Math.max(50, sy - dist) : sy + dist;
+      await execFileAsync(
+        bin,
+        buildAdbArgs(this.env, ["shell", "input", "swipe", String(sx), String(sy), String(sx), String(ey), "250"]),
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "powershell-win32") {
       const wheelDelta = (deltaY > 0 ? -120 : 120) * steps;
       await execFileAsync(
         bin,
@@ -1099,7 +1252,23 @@ export class HostDesktopBackend {
   async type({ text, submit = false } = {}) {
     if (typeof text !== "string") throw new Error("text is required");
     const { name, bin } = this._requireKeyboard();
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      if (text.length > 0) {
+        const escaped = escapeAdbInputText(text);
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "text", escaped]),
+          { timeout: 15000, env: this.env, windowsHide: true }
+        );
+      }
+      if (submit) {
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "keyevent", "66"]),
+          { timeout: 10000, env: this.env, windowsHide: true }
+        );
+      }
+    } else if (name === "powershell-win32") {
       const escaped = text.replace(/[+^%~(){}[\]]/g, "{$&}") + (submit ? "{ENTER}" : "");
       await runWithStdin(
         bin,
@@ -1144,7 +1313,24 @@ export class HostDesktopBackend {
   async key({ key } = {}) {
     const parsed = parseDesktopKeyChord(key);
     const { name, bin } = this._requireKeyboard();
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      const code = ANDROID_KEYCODE_MAP[parsed.xKey] ?? ANDROID_KEYCODE_MAP[parsed.key.toLowerCase()];
+      if (code !== undefined) {
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "keyevent", String(code)]),
+          { timeout: 10000, env: this.env, windowsHide: true }
+        );
+      } else if (parsed.key.length === 1) {
+        await execFileAsync(
+          bin,
+          buildAdbArgs(this.env, ["shell", "input", "text", escapeAdbInputText(parsed.key)]),
+          { timeout: 10000, env: this.env, windowsHide: true }
+        );
+      } else {
+        throw new Error(`Unsupported Android keyevent: ${parsed.key}`);
+      }
+    } else if (name === "powershell-win32") {
       const sendKeysMap = {
         Return: "{ENTER}",
         Escape: "{ESC}",
@@ -1226,7 +1412,22 @@ export class HostDesktopBackend {
     }
     const { name, pasteBin } = backends.clipboard;
     let stdout = "";
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      try {
+        ({ stdout } = await execFileAsync(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
+          timeout: 5000,
+          env: this.env,
+          windowsHide: true,
+        }));
+      } catch (err) {
+        const termuxGet = findBinary("termux-clipboard-get", this.env);
+        if (termuxGet) {
+          ({ stdout } = await execFileAsync(termuxGet, [], { timeout: 5000, env: this.env }));
+        } else {
+          throw new Error(`Android clipboard get failed (cmd clipboard unsupported and termux-clipboard-get not installed): ${err?.message || err}`);
+        }
+      }
+    } else if (name === "powershell-win32") {
       ({ stdout } = await execFileAsync(
         pasteBin,
         ["-NoProfile", "-NonInteractive", "-Command", "$v = Get-Clipboard -Raw; if ($null -ne $v) { [Console]::Out.Write($v) }"],
@@ -1254,7 +1455,22 @@ export class HostDesktopBackend {
       );
     }
     const { name, copyBin } = backends.clipboard;
-    if (name === "powershell-win32") {
+    if (name === "android-adb") {
+      try {
+        await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", text]), {
+          timeout: 5000,
+          env: this.env,
+          windowsHide: true,
+        });
+      } catch (err) {
+        const termuxSet = findBinary("termux-clipboard-set", this.env);
+        if (termuxSet) {
+          await runWithStdin(termuxSet, [], text, { env: this.env });
+        } else {
+          throw new Error(`Android clipboard set failed (cmd clipboard unsupported and termux-clipboard-set not installed): ${err?.message || err}`);
+        }
+      }
+    } else if (name === "powershell-win32") {
       await runWithStdin(
         copyBin,
         ["-NoProfile", "-NonInteractive", "-Command", "$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t"],
@@ -1284,6 +1500,14 @@ export class HostDesktopBackend {
       );
     }
     const { name: launcherName } = backends.launcher || {};
+    if (!useFirefox && launcherName === "android-adb") {
+      await execFileAsync(
+        bin,
+        buildAdbArgs(this.env, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]),
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+      return { ok: true, launcher: "android-adb", url, pid: null };
+    }
     if (!useFirefox && launcherName === "powershell-win32") {
       const child = spawn(bin, ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:_AGY_OPEN_URL"], {
         detached: true,

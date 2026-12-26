@@ -2168,6 +2168,32 @@ function resolveMinimaxRegionEndpoints(region) {
   return { ...REGION_ENDPOINTS[resolveMinimaxRegion(region)] };
 }
 
+function isAndroidRuntime(env = process.env, platform = process.platform) {
+  if (platform === "android" || (platform === process.platform && os.platform() === "android")) return true;
+  if (env && typeof env === "object") {
+    if (env.TERMUX_VERSION) return true;
+    if (typeof env.PREFIX === "string" && env.PREFIX.startsWith("/data/data/com.termux")) return true;
+    if (env.ANDROID_ROOT && env.ANDROID_DATA) return true;
+  }
+  return false;
+}
+
+function getAndroidConfigRootDir() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
+  }
+  const home = process.env.HOME || os.homedir();
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+}
+
+function getAndroidStickerManifestPath() {
+  const home = process.env.HOME || os.homedir();
+  const patchDir = process.env.AGY_PATCH_DIR
+    ? path.resolve(process.env.AGY_PATCH_DIR)
+    : path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "antigravity-patch");
+  return path.join(patchDir, "stickers", "stickers.json");
+}
+
 function getWin32ConfigRootDir() {
   if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
     return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
@@ -2185,6 +2211,15 @@ function getWin32StickerManifestPath() {
 }
 
 function getDefaultPersonaDirs() {
+  if (isAndroidRuntime()) {
+    const home = process.env.HOME || os.homedir();
+    const dirs = [
+      path.join(getAndroidConfigRootDir(), "personas"),
+      path.join(home, ".config", "agentic-patches", "personas"),
+      path.join(__dirname, "personas"),
+    ];
+    return [...new Set(dirs)];
+  }
   if (process.platform === "win32") {
     const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
     const dirs = [
@@ -2204,6 +2239,9 @@ function getDefaultPersonaDirs() {
 }
 
 function getDefaultMinimaxAuthPath() {
+  if (isAndroidRuntime()) {
+    return path.join(getAndroidConfigRootDir(), "minimax-auth.json");
+  }
   if (process.platform === "win32") {
     return path.join(getWin32ConfigRootDir(), "minimax-auth.json");
   }
@@ -2212,6 +2250,9 @@ function getDefaultMinimaxAuthPath() {
 }
 
 function getDefaultMinimaxAccountsPath() {
+  if (isAndroidRuntime()) {
+    return path.join(getAndroidConfigRootDir(), "minimax-accounts.json");
+  }
   if (process.platform === "win32") {
     return path.join(getWin32ConfigRootDir(), "minimax-accounts.json");
   }
@@ -2366,8 +2407,13 @@ function loadPersonas(dirs) {
         levels: Array.isArray(raw.levels) ? raw.levels.filter((x) => typeof x === "string") : [],
         thinking_off: Boolean(raw.thinking_off),
         system:
-          process.platform === "win32" && typeof system === "string" && system.includes("/home/dev/NekoWaifu-gif/stickers.json")
-            ? system.replace(/\/home\/dev\/NekoWaifu-gif\/stickers\.json/g, getWin32StickerManifestPath())
+          (process.platform === "win32" || isAndroidRuntime()) &&
+          typeof system === "string" &&
+          system.includes("/home/dev/NekoWaifu-gif/stickers.json")
+            ? system.replace(
+                /\/home\/dev\/NekoWaifu-gif\/stickers\.json/g,
+                process.platform === "win32" ? getWin32StickerManifestPath() : getAndroidStickerManifestPath()
+              )
             : system,
         primer: raw.primer && typeof raw.primer === "object" ? raw.primer : null,
         primers: Array.isArray(raw.primers) ? raw.primers : [],
@@ -6897,7 +6943,9 @@ async function handleMinimaxProxyRequest({
     if (fetchImpl === fetch) {
       try {
         writeJsonFileAtomic0600(
-          process.platform === "win32" ? path.join(os.tmpdir(), "minimax-waf405-last.json") : "/tmp/minimax-waf405-last.json",
+          process.platform === "win32" || isAndroidRuntime()
+            ? path.join(os.tmpdir(), "minimax-waf405-last.json")
+            : "/tmp/minimax-waf405-last.json",
           {
           timestamp: new Date().toISOString(),
           modelId: resolvedModelId,

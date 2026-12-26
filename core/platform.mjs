@@ -7,9 +7,26 @@ export function getHome() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
 }
 
-/** Return normalized OS platform identifier: linux, darwin, or win32. */
-export function getPlatform() {
-  return process.platform;
+/** Detect Android / Termux runtime without altering linux/darwin/win32 detection. */
+export function isAndroid(env = process.env, platform = process.platform) {
+  if (platform === "android" || (platform === process.platform && os.platform() === "android")) return true;
+  if (env && typeof env === "object") {
+    if (env.TERMUX_VERSION) return true;
+    if (typeof env.PREFIX === "string" && env.PREFIX.startsWith("/data/data/com.termux")) return true;
+    if (env.ANDROID_ROOT && env.ANDROID_DATA) return true;
+  }
+  if (platform === "linux") {
+    try {
+      if (fs.existsSync("/system/bin/getprop")) return true;
+    } catch {}
+  }
+  return false;
+}
+
+/** Return normalized OS platform identifier: linux, darwin, win32, or android. */
+export function getPlatform(env = process.env, platform = process.platform) {
+  if (isAndroid(env, platform)) return "android";
+  return platform;
 }
 
 /** Return the config directory for agentic-patches on the host OS. */
@@ -18,6 +35,9 @@ export function getConfigDir() {
     return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches");
   }
@@ -33,6 +53,9 @@ export function getDataDir() {
     return path.resolve(process.env.AGENTIC_PATCHES_DATA_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agentic-patches");
   }
@@ -48,6 +71,9 @@ export function getAntigravityPatchDir() {
     return path.resolve(process.env.AGY_PATCH_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
   }
@@ -60,6 +86,9 @@ export function getAccountStateDir() {
     return path.resolve(process.env.AGY_STATE_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
   }
@@ -69,8 +98,17 @@ export function getAccountStateDir() {
 /** Return the directory where user CLI shims are installed. */
 export function getBinDir() {
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agentic-patches", "bin");
+  }
+  if (isAndroid()) {
+    if (process.env.PREFIX && process.env.PREFIX.startsWith("/data/data/com.termux")) {
+      return path.join(process.env.PREFIX, "bin");
+    }
+    return path.join(home, ".local", "bin");
   }
   const localBin = path.join(home, ".local", "bin");
   const homeBin = path.join(home, "bin");
@@ -87,6 +125,9 @@ export function getClaudeStateDir() {
     return path.resolve(process.env.CLAUDE_STATE_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "claude-account");
   }
@@ -107,6 +148,9 @@ export function discoverClaudeDesktopConfigDir() {
     return path.resolve(process.env.CLAUDE_DESKTOP_CONFIG_DIR);
   }
   const home = getHome();
+  if (isAndroid()) {
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude");
   }
@@ -120,7 +164,8 @@ export function discoverClaudeDesktopConfigDir() {
 export function discoverClaudeDesktopInstallations(opts = {}) {
   const candidates = [];
   const home = opts.home || getHome();
-  const platform = opts.platform || process.platform;
+  const platform = opts.platform || getPlatform();
+  if (platform === "android") return [];
 
   if (opts.asarPath) {
     candidates.push(path.dirname(path.resolve(opts.asarPath)));
@@ -257,6 +302,7 @@ export function getLanguageServerBinaryName() {
 
 /** Search standard OS locations for Antigravity resource directories containing app.asar. */
 export function discoverAntigravityInstallations() {
+  if (isAndroid()) return [];
   const candidates = [];
   const home = getHome();
 

@@ -4,7 +4,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
-import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
+import {
+  discoverAntigravityInstallations,
+  discoverAntigravityUserPaths,
+  getAntigravityPatchDir,
+  isAndroid,
+} from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
 import {
   CUSTOM_MODELS_GUARD_NOT_FOUND,
@@ -382,7 +387,10 @@ export function applyAntigravityPatches(opts = {}) {
   const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
   const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
 
-  const installs = opts.asarPath
+  const isAndroidHost = isAndroid();
+  const installs = isAndroidHost
+    ? []
+    : opts.asarPath
     ? [
         {
           asarPath: path.resolve(opts.asarPath),
@@ -396,7 +404,15 @@ export function applyAntigravityPatches(opts = {}) {
       ]
     : discoverAntigravityInstallations();
 
-  const asarResults = [];
+  const asarResults = isAndroidHost
+    ? [
+        {
+          status: "skipped",
+          patched: false,
+          reason: "Electron app.asar patching does not apply on Android",
+        },
+      ]
+    : [];
   const lsResults = [];
   const lsCustomModelsResults = [];
   const customPatchesPath = path.join(SRC_DIR, "customPatches.js");

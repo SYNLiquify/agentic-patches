@@ -17,7 +17,11 @@ test("accountProxy.js applies gemini system-prompt overrides on the win32 MiniMa
   const idx = src.indexOf('if ((isRawMinimax || persona) && parsedVariant.backend === "minimax")');
   assert.ok(idx >= 0, "MiniMax persona branch must exist");
   const block = src.slice(idx, idx + 500);
-  assert.match(block, /if \(process\.platform === "win32"\)/, "must be strictly guarded for win32");
+  assert.match(
+    block,
+    /if \(\s*process\.platform === "win32"(?:\s*\|\|\s*process\.platform === "android")?/,
+    "must be strictly guarded for win32/android (not linux/darwin)"
+  );
   assert.match(
     block,
     /applySystemPromptOverridesToGeminiBody\("gemini",\s*reqBody/,

@@ -12454,7 +12454,12 @@ class AccountProxyManager {
             pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
           }
           if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
-            if (process.platform === "win32") {
+            if (
+              process.platform === "win32" ||
+              process.platform === "android" ||
+              Boolean(process.env.TERMUX_VERSION) ||
+              (typeof process.env.PREFIX === "string" && process.env.PREFIX.startsWith("/data/data/com.termux"))
+            ) {
               const winGeminiSysRes = applySystemPromptOverridesToGeminiBody("gemini", reqBody, {
                 parsed: parsedReqObj,
                 storePath: this.systemPromptsPath,

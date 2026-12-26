@@ -984,10 +984,20 @@ function createRemoteMcpManager(options = {}) {
         const { resolvedPath: cwd, allowedRoot } = resolveJailedPath(cwdInput, { mustExist: true });
         const hint = getProjectHintForWorkspaceTool(session, cwd, allowedRoot);
         const timeoutMs = Math.min(60000, Math.max(100, Number(args.timeoutMs) || 15000));
+        const isAndroid =
+          process.platform === "android" ||
+          Boolean(process.env.TERMUX_VERSION) ||
+          (typeof process.env.PREFIX === "string" && process.env.PREFIX.startsWith("/data/data/com.termux"));
         const res =
           process.platform === "win32"
             ? await execFilePromise("powershell.exe", ["-NoProfile", "-Command", command], { cwd, timeout: timeoutMs })
-            : await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
+            : isAndroid
+              ? await execFilePromise(
+                  process.env.PREFIX ? path.join(process.env.PREFIX, "bin", "bash") : "sh",
+                  ["-lc", command],
+                  { cwd, timeout: timeoutMs }
+                )
+              : await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
         const payload = {
           cwd,
           exitCode: res.exitCode,
