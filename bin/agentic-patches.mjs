@@ -91,8 +91,11 @@ async function cmdStatus(argv) {
     }
     console.log(`Platform: ${payload.platform} | Repo: ${cfg.repo}`);
     console.log(
-      `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, bundle=${morphe.mppExists ? morphe.mppPath : "not built"} (stale=${morphe.bundleStale}), apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
+      `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, java=${morphe.java?.majorVersion ?? "unknown"} (${morphe.java?.ok ? "ok" : "needs 21+"}), bundle=${morphe.mppExists ? morphe.mppPath : "not built"} (stale=${morphe.bundleStale}), apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
     );
+    if (morphe.java && !morphe.java.ok) {
+      console.log(`  Java warning: ${morphe.java.error}`);
+    }
     return 0;
   }
 
@@ -158,7 +161,7 @@ async function cmdStatus(argv) {
   }
   console.log(`OpenCode Desktop plugin: ${opencode.installed ? "installed" : "not installed"}`);
   console.log(
-    `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, bundle=${morphe.mppExists ? "built" : "not built"}, apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
+    `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, java=${morphe.java?.majorVersion ?? "unknown"} (${morphe.java?.ok ? "ok" : "needs 21+"}), bundle=${morphe.mppExists ? "built" : "not built"}, apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
   );
   console.log(
     `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
@@ -252,7 +255,10 @@ async function cmdApply(argv) {
     results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
   }
   console.log(JSON.stringify(results, null, 2));
-  return 0;
+  const hasFailure = Object.values(results).some(
+    (entry) => entry && typeof entry === "object" && entry.applied === false && !entry.skipped
+  );
+  return hasFailure ? 1 : 0;
 }
 
 async function cmdRestore(argv) {

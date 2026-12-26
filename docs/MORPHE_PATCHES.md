@@ -20,7 +20,9 @@ The Morphe target exists for **Android app-level capabilities** that the desktop
 > **WARNING:** Static repackaging invalidates Google's original APK signature.
 >
 > - **Standard (non-root) mode:** Morphe re-signs the APK as `CN=Morphe`. A re-signed `com.google.android.apps.antigravity` loses **Play Integrity** and cannot use standard Google Play Services sign-in without **MicroG** (and requires uninstalling any Play Store copy first due to signature mismatch).
-> - **Root Mount mode:** Bind-mounts the patched APK over the installed base APK, preserving the original Google signature and Play Services compatibility on rooted devices.
+> - **Root Mount mode:** Bind-mounts the patched APK over `/data/app/.../base.apk`, preserving the original Google signature and Play Services compatibility on rooted devices.
+>   - **Reboot persistence requires a root management framework** (**Magisk**, **KernelSU**, or **APatch** module). A live-session bind-mount (`mount -o bind`) works with plain `adb root` (verified on this box: `mount -o bind` returned exit `0`), but it does **not** survive a reboot without Magisk / KernelSU / APatch.
+>   - On a `google_apis_playstore` (user build) emulator image, `adb root` is refused, so **Standard mode** is forced there.
 
 ## Patches in the Bundle
 
@@ -46,8 +48,8 @@ Sources live in `patches/morphe/bundle/`:
 ## Runtime Requirements
 
 - **Building the `.mpp` bundle (Gradle 9.9.4):** Requires **JDK 17+** (`JAVA_HOME`).
-- **Running the Morphe CLI fat jar (`morphe-desktop-2.8.0-all.jar`, 51,848,403 bytes):** Compiled for **Java 21** (class file version 65), Picocli entrypoint `app.morphe.MorpheLauncherKt`. On hosts where `JAVA_HOME` is JDK 17, point `MORPHE_JAVA_HOME` or `MORPHE_JAVA_BIN` at a Java 21 runtime (for example, a portable Temurin 21 JRE such as `jre21/jdk-21.0.13.1+2-jre/bin/java.exe`).
-- Download the CLI jar from:
+- **Running the Morphe CLI fat jar (`morphe-desktop-2.8.0-all.jar`, third-party release artifact, 51,848,403 bytes — not committed to this repository):** Compiled for **Java 21** (class file version 65), Picocli entrypoint `app.morphe.MorpheLauncherKt`. On hosts where `JAVA_HOME` is JDK 17, `patches/morphe/index.mjs` checks the resolved Java version and refuses to run with `< 21` (reporting a clear error instead of a raw `UnsupportedClassVersionError`). Point `MORPHE_JAVA_HOME` or `MORPHE_JAVA_BIN` at a Java 21 runtime (for example, a portable Temurin 21 JRE such as `jre21/jdk-21.0.13.1+2-jre/bin/java.exe`).
+- Download the third-party CLI jar from:
   `https://github.com/MorpheApp/morphe-desktop/releases/download/v2.8.0/morphe-desktop-2.8.0-all.jar`
   and place it in your Morphe data dir (`%LOCALAPPDATA%\agentic-patches\morphe` on Windows, `~/.local/share/agentic-patches/morphe` on Linux/Android) or set `MORPHE_CLI_JAR`.
 
@@ -81,11 +83,16 @@ java -jar morphe-desktop-2.8.0-all.jar patch -p patches-1.0.0.mpp --validate -o 
 ```
 parses `patch-result.json` (`appliedPatches`, `failedPatches`, `stepResults` for `PATCHING`, `REBUILDING`, `SIGNING`), and records backups so `restore --morphe-only` deletes the patched outputs and restores the original APK.
 
-## Verified End-to-End Result
+### VERIFIED-ON-THIS-BOX (Probe APK End-to-End Evidence)
 
-Verified locally against a probe APK (`12,770` bytes, package `com.google.android.apps.antigravity`, `versionName 2026.11.03.1014295909`) with `morphe-desktop-2.8.0-all.jar` on Temurin 21:
-- Exited `0` in `1.9s` with `--validate` passing and `PATCHING`, `REBUILDING`, and `SIGNING` all succeeding.
-- Decompiled output confirmed `AntigravityHook.onApplicationCreate(this)` injected at the top of `Application.onCreate` in `classes2.dex`, the merged extension in `classes3.dex`, `cleartextTrafficPermitted="true"` verified via `aapt2 dump xmltree`, and APK signed as `CN=Morphe`.
+Verified locally on this host against a probe APK (`package com.google.android.apps.antigravity`, `versionName 2026.11.03.1014295909`) using the third-party `morphe-desktop-2.8.0-all.jar` (`51,848,403` bytes, external release artifact — not committed to this repository) on Temurin 21:
+- **Patcher run:** Repo bundle patched in `0.9s` (and `1.9s` cold run) with `--validate` passing and `PATCHING`, `REBUILDING`, and `SIGNING` all succeeding; signed as `CN=Morphe`.
+- **Installed patched APK size:** `12,689` bytes (repacked from `12,770` bytes input probe APK).
+- **DEX layout (3 DEX files):** `classes.dex` (`1264 B`), `classes2.dex` (`884 B`, confirmed `AntigravityHook.onApplicationCreate(this)` injected at the top of `Application.onCreate`), and `classes3.dex` (`8692 B`, merged `extensions/extension.mpe` DEX).
+- **Resource verification:** `aapt2 dump xmltree` confirmed `networkSecurityConfig=@0x7f020000` with `<base-config cleartextTrafficPermitted="true">` and `<certificates src="user" overridePins="true">` in both `<base-config>` and `<debug-overrides>`.
+- **Runtime hook logcat line:** `AgenticAntigravity: Hook active in package=com.google.android.apps.antigravity`
+- **CLI round-trip:** `status`, `apply`, and `restore` all exited `0`, and `restore` preserved the original APK byte-for-byte with identical SHA-256 before and after (`E71D07B6F23D3E490126C15CEB2E677086C208B38CC20846DF3B12C26DDE4312`).
+- **Live bind-mount test:** `mount -o bind` over `/data/app/.../base.apk` under `adb root` returned exit `0` (session-only; requires Magisk/KernelSU/APatch for reboot persistence).
 
 ## Getting the Real Antigravity APK
 

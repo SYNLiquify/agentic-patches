@@ -7,6 +7,8 @@ import { getMorpheConfigDir, getMorpheDataDir } from "../../core/platform.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BUNDLE_DIR = path.join(here, "bundle");
+export const MIN_MORPHE_CLI_JAVA_MAJOR = 21;
+export const MIN_GRADLE_JAVA_MAJOR = 17;
 const STATE_FILE = "morphe.state.json";
 const DEFAULT_MPP_REL = path.join("patches", "build", "libs", "patches-1.0.0.mpp");
 
@@ -103,18 +105,178 @@ export function resolveMorpheCliJar(opts = {}) {
   };
 }
 
-/** Resolve the Java executable used to invoke the Morphe CLI fat jar (requires JDK/JRE 21). */
+/** Parse the major Java version integer from `java -version` output or a JDK `release` file. */
+export function parseJavaMajorVersion(text) {
+  if (!text) return null;
+  const s = String(text);
+  const patterns = [
+    /JAVA_VERSION="([^"]+)"/,
+    /version\s+"([^"]+)"/i,
+    /\b(?:openjdk|java)\s+(\d+(?:\.\d+)*)/i,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (!m) continue;
+    const raw = m[1];
+    const parts = raw.split(/[._+-]/);
+    const first = Number(parts[0]);
+    if (!Number.isFinite(first)) continue;
+    if (first === 1 && parts.length > 1) {
+      const second = Number(parts[1]);
+      if (Number.isFinite(second)) return second;
+    }
+    return first;
+  }
+  return null;
+}
+
+function probeJavaVersion(javaBin, opts = {}) {
+  const runner = opts.spawnSyncImpl || spawnSync;
+  // When using the real filesystem (no mocked spawnSyncImpl), check the JDK `release` file first.
+  if (!opts.spawnSyncImpl && path.isAbsolute(javaBin)) {
+    const releasePath = path.resolve(path.dirname(javaBin), "..", "release");
+    try {
+      const releaseText = fs.readFileSync(releasePath, "utf8");
+      const major = parseJavaMajorVersion(releaseText);
+      if (major !== null) {
+        const rawMatch = releaseText.match(/JAVA_VERSION="([^"]+)"/);
+        return { majorVersion: major, rawVersion: rawMatch ? rawMatch[1] : String(major) };
+      }
+    } catch {}
+  }
+  const res = runner(javaBin, ["-version"], {
+    encoding: "utf8",
+    env: opts.env || process.env,
+  });
+  if (res.error || (typeof res.status === "number" && res.status !== 0)) {
+    return { majorVersion: null, rawVersion: null };
+  }
+  const combined = `${res.stderr || ""}\n${res.stdout || ""}`;
+  const major = parseJavaMajorVersion(combined);
+  const rawMatch = combined.match(/version\s+"([^"]+)"/i);
+  return { majorVersion: major, rawVersion: rawMatch ? rawMatch[1] : major !== null ? String(major) : null };
+}
+
+function scanCommonJdkBins(platform = process.platform, env = process.env) {
+  const binName = platform === "win32" ? "java.exe" : "java";
+  const found = [];
+  const addIfExists = (binPath, source) => {
+    if (binPath && fs.existsSync(binPath)) found.push({ path: binPath, source });
+  };
+  const scanSubdirs = (parentDir, source, subPath = ["bin", binName]) => {
+    try {
+      for (const ent of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
+        addIfExists(path.join(parentDir, ent.name, ...subPath), source);
+      }
+    } catch {}
+  };
+
+  if (platform === "win32") {
+    const pf = env.ProgramFiles || "C:\\Program Files";
+    const userProfile = env.USERPROFILE || "";
+    const localAppData = env.LOCALAPPDATA || (userProfile ? path.join(userProfile, "AppData", "Local") : "");
+    scanSubdirs(path.join(pf, "Eclipse Adoptium"), "scan:Eclipse Adoptium");
+    scanSubdirs(path.join(pf, "Java"), "scan:Java");
+    scanSubdirs(path.join(pf, "Microsoft"), "scan:Microsoft");
+    if (userProfile) scanSubdirs(path.join(userProfile, ".jdks"), "scan:.jdks");
+    if (localAppData) scanSubdirs(path.join(localAppData, "Programs", "Eclipse Adoptium"), "scan:LocalAppData");
+  } else if (platform === "darwin") {
+    scanSubdirs("/Library/Java/JavaVirtualMachines", "scan:JVM", ["Contents", "Home", "bin", binName]);
+    if (env.HOME) scanSubdirs(path.join(env.HOME, ".jdks"), "scan:.jdks");
+  } else {
+    scanSubdirs("/usr/lib/jvm", "scan:/usr/lib/jvm");
+    if (env.HOME) scanSubdirs(path.join(env.HOME, ".jdks"), "scan:.jdks");
+  }
+  return found;
+}
+
+function formatJava21Error(bestCandidate) {
+  const foundDesc = bestCandidate?.path
+    ? bestCandidate.majorVersion !== null
+      ? `Found Java ${bestCandidate.majorVersion} at ${bestCandidate.path}.`
+      : `Could not determine Java version for ${bestCandidate.path}.`
+    : "No usable Java runtime was found.";
+  return (
+    `Morphe CLI requires Java ${MIN_MORPHE_CLI_JAVA_MAJOR}+ (morphe-desktop-2.8.0-all.jar is compiled for class file version 65, while Gradle bundle builds need JDK ${MIN_GRADLE_JAVA_MAJOR}+). ` +
+    `${foundDesc} ` +
+    `Set MORPHE_JAVA_HOME or MORPHE_JAVA_BIN to a JDK/JRE ${MIN_MORPHE_CLI_JAVA_MAJOR}+ installation, or install Java ${MIN_MORPHE_CLI_JAVA_MAJOR}+.`
+  );
+}
+
+/**
+ * Resolve the Java executable used to invoke the Morphe CLI fat jar (requires Java 21+).
+ * Checks MORPHE_JAVA_BIN, MORPHE_JAVA_HOME, JAVA_HOME, common JDK install dirs, and PATH,
+ * preferring the highest Java >= 21 found. Returns { path, majorVersion, rawVersion, source, ok, error }.
+ */
 export function resolveJavaBin(opts = {}) {
-  if (opts.javaBin) return opts.javaBin;
-  if (process.env.MORPHE_JAVA_BIN) return process.env.MORPHE_JAVA_BIN;
-  const binName = process.platform === "win32" ? "java.exe" : "java";
-  if (process.env.MORPHE_JAVA_HOME) {
-    return path.join(process.env.MORPHE_JAVA_HOME, "bin", binName);
+  const env = opts.env || process.env;
+  const platform = opts.platform || process.platform;
+  const binName = platform === "win32" ? "java.exe" : "java";
+
+  const candidates = [];
+  const seen = new Set();
+  const pushCandidate = (candidatePath, source, requireExists = false) => {
+    if (!candidatePath) return;
+    const key = platform === "win32" ? candidatePath.toLowerCase() : candidatePath;
+    if (seen.has(key)) return;
+    if (requireExists && !opts.spawnSyncImpl && !fs.existsSync(candidatePath)) return;
+    seen.add(key);
+    candidates.push({ path: candidatePath, source });
+  };
+
+  if (opts.javaBin) {
+    pushCandidate(opts.javaBin, "option", false);
+  } else {
+    if (env.MORPHE_JAVA_BIN) pushCandidate(env.MORPHE_JAVA_BIN, "env:MORPHE_JAVA_BIN", false);
+    if (env.MORPHE_JAVA_HOME) pushCandidate(path.join(env.MORPHE_JAVA_HOME, "bin", binName), "env:MORPHE_JAVA_HOME", true);
+    if (env.JAVA_HOME) pushCandidate(path.join(env.JAVA_HOME, "bin", binName), "env:JAVA_HOME", true);
+    if (!opts.skipCommonScan) {
+      for (const item of scanCommonJdkBins(platform, env)) {
+        pushCandidate(item.path, item.source, true);
+      }
+    }
+    pushCandidate(binName, "PATH", false);
   }
-  if (process.env.JAVA_HOME) {
-    return path.join(process.env.JAVA_HOME, "bin", binName);
+
+  let bestEligible = null;
+  let bestFallback = null;
+
+  for (const cand of candidates) {
+    const probed = probeJavaVersion(cand.path, { spawnSyncImpl: opts.spawnSyncImpl, env });
+    const entry = {
+      path: cand.path,
+      source: cand.source,
+      majorVersion: probed.majorVersion,
+      rawVersion: probed.rawVersion,
+    };
+    if (entry.majorVersion !== null && entry.majorVersion >= MIN_MORPHE_CLI_JAVA_MAJOR) {
+      if (!bestEligible || entry.majorVersion > bestEligible.majorVersion) {
+        bestEligible = entry;
+      }
+    } else if (!bestFallback || (entry.majorVersion ?? -1) > (bestFallback.majorVersion ?? -1)) {
+      bestFallback = entry;
+    }
   }
-  return binName;
+
+  if (bestEligible) {
+    return {
+      ...bestEligible,
+      ok: true,
+      error: null,
+    };
+  }
+
+  const chosen = bestFallback || { path: binName, source: "PATH", majorVersion: null, rawVersion: null };
+  const error = formatJava21Error(chosen);
+  if (opts.requireJava21) {
+    throw new Error(error);
+  }
+  return {
+    ...chosen,
+    ok: false,
+    error,
+  };
 }
 
 function collectNewestMtimeMs(targetPath) {
@@ -261,6 +423,7 @@ function parsePatchResultJson(resultJsonPath) {
 export function getMorpheStatus(opts = {}) {
   const p = pathsFor(opts);
   const cliJar = resolveMorpheCliJar(opts);
+  const java = resolveJavaBin(opts);
   const mppPath = resolveMppPath(p.bundleDir, opts.mppPath);
   const mppExists = fs.existsSync(mppPath);
   const bundleStale = isBundleStale(p.bundleDir, mppPath);
@@ -289,14 +452,16 @@ export function getMorpheStatus(opts = {}) {
     backupDir: p.backupDir,
     statePath: p.statePath,
     cliJar,
-    javaBin: resolveJavaBin(opts),
+    java,
+    javaBin: java.path,
+    javaMajorVersion: java.majorVersion,
     mppPath,
     mppExists,
     bundleStale,
     discoveredApks,
     patchedCount: patchedFiles.filter((f) => f.outExists).length,
     patchedFiles,
-    ready: cliJar.exists && discoveredApks.length > 0,
+    ready: cliJar.exists && java.ok && discoveredApks.length > 0,
   };
 }
 
@@ -351,7 +516,8 @@ export function applyMorphePatches(opts = {}) {
   fs.mkdirSync(p.outputDir, { recursive: true });
   fs.mkdirSync(p.backupDir, { recursive: true });
 
-  const javaBin = resolveJavaBin(opts);
+  const javaInfo = resolveJavaBin({ ...opts, requireJava21: true });
+  const javaBin = javaInfo.path;
   const runner = opts.spawnSyncImpl || spawnSync;
   const fileResults = [];
   const stateEntries = [];
