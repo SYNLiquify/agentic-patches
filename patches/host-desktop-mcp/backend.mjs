@@ -1422,11 +1422,16 @@ export class HostDesktopBackend {
     let stdout = "";
     if (name === "android-adb") {
       try {
-        ({ stdout } = await execFileAsync(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
+        const res = await execFileAsync(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
           timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
-        }));
+        });
+        const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
+        if (/No shell command implementation|Unknown command|Can't find service/i.test(combinedErr)) {
+          throw new Error(res.stderr?.trim() || res.stdout?.trim() || "cmd clipboard unsupported");
+        }
+        stdout = res.stdout || "";
       } catch (err) {
         const termuxGet = findBinary("termux-clipboard-get", this.env);
         if (termuxGet) {
@@ -1465,11 +1470,15 @@ export class HostDesktopBackend {
     const { name, copyBin } = backends.clipboard;
     if (name === "android-adb") {
       try {
-        await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", escapeAdbShellArg(text)]), {
+        const res = await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", escapeAdbShellArg(text)]), {
           timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
         });
+        const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
+        if (/No shell command implementation|Unknown command|Can't find service/i.test(combinedErr)) {
+          throw new Error(res.stderr?.trim() || res.stdout?.trim() || "cmd clipboard unsupported");
+        }
       } catch (err) {
         const termuxSet = findBinary("termux-clipboard-set", this.env);
         if (termuxSet) {

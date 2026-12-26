@@ -325,6 +325,19 @@ export async function collectNetworkDiag() {
     const dns1 = await execAndroidShell(["getprop", "net.dns1"]);
     const dns2 = await execAndroidShell(["getprop", "net.dns2"]);
     const conn = await execAndroidShell(["dumpsys", "connectivity"]);
+    const dnsServers = [dns1.output, dns2.output].filter(Boolean);
+    if (dnsServers.length === 0 && conn.output) {
+      const seen = new Set();
+      for (const m of conn.output.matchAll(/DnsAddresses:\s*\[([^\]]+)\]/g)) {
+        for (const tok of m[1].split(",")) {
+          const clean = tok.trim().replace(/^\/+/, "");
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            dnsServers.push(clean);
+          }
+        }
+      }
+    }
     return {
       ok: true,
       hostname: os.hostname(),
@@ -333,7 +346,7 @@ export async function collectNetworkDiag() {
       addresses: addrs.output || addrs.error,
       routes: routes.output || routes.error,
       listeningTcp: listeners.output || listeners.error,
-      resolvConf: [dns1.output, dns2.output].filter(Boolean).join("\n"),
+      resolvConf: dnsServers.join("\n"),
       connectivity: (conn.output || conn.error || "").split("\n").slice(0, 40).join("\n"),
       wireguard: "wg unavailable on android",
     };

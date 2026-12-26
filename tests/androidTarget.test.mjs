@@ -136,6 +136,7 @@ test("host-desktop-mcp and host-diag-mcp android backends handle binary PNG scre
   );
   assert.match(desktopSrc, /exec-out",\s*"screencap",\s*"-p"/);
   assert.match(desktopSrc, /encoding:\s*"buffer"/);
+  assert.match(desktopSrc, /No shell command implementation/);
 
   const diagSrc = fs.readFileSync(
     path.join(REPO_ROOT, "patches", "host-diag-mcp", "backend.mjs"),
@@ -150,6 +151,7 @@ test("host-desktop-mcp and host-diag-mcp android backends handle binary PNG scre
   ]);
   assert.match(diagSrc, /getprop",\s*"ro\.product\.model"/);
   assert.match(diagSrc, /dumpsys",\s*"battery"/);
+  assert.match(diagSrc, /DnsAddresses:/);
   assert.match(diagSrc, /logcat",\s*"-d",\s*"-v",\s*"time"/);
   assert.match(diagSrc, /service",\s*"list"/);
   assert.match(diagSrc, /cmd",\s*"notification",\s*"post"/);
