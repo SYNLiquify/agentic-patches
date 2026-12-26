@@ -205,7 +205,11 @@ async function cmdApply(argv) {
   }
   if (!agyOnly && !claudeOnly && !opencodeOnly) {
     try {
-      results.morphe = applyMorphePatches();
+      const morpheRes = applyMorphePatches();
+      results.morphe =
+        !morpheOnly && morpheRes && morpheRes.applied === false
+          ? { ...morpheRes, skipped: true }
+          : morpheRes;
     } catch (err) {
       if (morpheOnly) throw err;
       results.morphe = {

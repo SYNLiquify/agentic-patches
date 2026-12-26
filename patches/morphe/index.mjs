@@ -480,20 +480,54 @@ export function applyMorphePatches(opts = {}) {
       env: opts.env,
     });
     if (!buildResult.ok) {
-      throw new Error(
-        `Morphe bundle build failed (exit ${buildResult.exitCode}): ${buildResult.stderr || buildResult.stdout || "unknown error"}`
-      );
+      return {
+        applied: false,
+        error:
+          `Morphe bundle build failed (exit ${buildResult.exitCode}). ` +
+          `Rebuild manually with scripts/build-morphe-patches.ps1 (Windows) or scripts/build-morphe-patches.sh (Linux/macOS); ` +
+          `Gradle requires JDK ${MIN_GRADLE_JAVA_MAJOR}+ (JAVA_HOME) and ANDROID_HOME. ` +
+          `Details: ${buildResult.stderr || buildResult.stdout || "unknown error"}`,
+        cliJar: cliJar.path,
+        mppPath,
+        apkDir: p.apkDir,
+        searchedDirs: [p.apkDir],
+        discoveredApks: [],
+        build: buildResult,
+        files: [],
+      };
     }
     mppPath = buildResult.mppPath;
   }
 
   if (!fs.existsSync(mppPath)) {
-    throw new Error(`Morphe patch bundle not found at ${mppPath}`);
+    return {
+      applied: false,
+      error:
+        `Morphe patch bundle not found at ${mppPath}. ` +
+        `Build it with scripts/build-morphe-patches.ps1 (Windows) or scripts/build-morphe-patches.sh (Linux/macOS) ` +
+        `(Gradle requires JDK ${MIN_GRADLE_JAVA_MAJOR}+ and ANDROID_HOME).`,
+      cliJar: cliJar.path,
+      mppPath,
+      apkDir: p.apkDir,
+      searchedDirs: [p.apkDir],
+      discoveredApks: [],
+      build: buildResult,
+      files: [],
+    };
   }
   if (!cliJar.exists || !cliJar.path) {
-    throw new Error(
-      `Morphe CLI jar (morphe-desktop-*.jar) not found. Set MORPHE_CLI_JAR or place it in ${p.dataDir}`
-    );
+    return {
+      applied: false,
+      error: `Morphe CLI jar (morphe-desktop-*.jar) not found. Set MORPHE_CLI_JAR or place it in ${p.dataDir}`,
+      cliJar: cliJar.path,
+      searchedJarDirs: cliJar.searchedDirs || [p.dataDir, here],
+      mppPath,
+      apkDir: p.apkDir,
+      searchedDirs: [p.apkDir],
+      discoveredApks: [],
+      build: buildResult,
+      files: [],
+    };
   }
 
   const discoveredApks = Array.isArray(opts.apks)
@@ -503,10 +537,13 @@ export function applyMorphePatches(opts = {}) {
   if (discoveredApks.length === 0) {
     return {
       applied: false,
-      reason: `No target .apk or .xapk files found in ${p.apkDir}`,
+      reason:
+        `No target .apk or .xapk files found in searched directories: ${[p.apkDir].join(", ")}. ` +
+        `Place target APK/XAPK files in ${p.apkDir} or set MORPHE_APK_DIR.`,
       cliJar: cliJar.path,
       mppPath,
       apkDir: p.apkDir,
+      searchedDirs: [p.apkDir],
       discoveredApks: [],
       build: buildResult,
       files: [],
@@ -516,7 +553,22 @@ export function applyMorphePatches(opts = {}) {
   fs.mkdirSync(p.outputDir, { recursive: true });
   fs.mkdirSync(p.backupDir, { recursive: true });
 
-  const javaInfo = resolveJavaBin({ ...opts, requireJava21: true });
+  const javaInfo = resolveJavaBin(opts);
+  if (!javaInfo.ok) {
+    return {
+      applied: false,
+      error: javaInfo.error,
+      cliJar: cliJar.path,
+      java: javaInfo,
+      javaBin: javaInfo.path,
+      mppPath,
+      apkDir: p.apkDir,
+      searchedDirs: [p.apkDir],
+      discoveredApks,
+      build: buildResult,
+      files: [],
+    };
+  }
   const javaBin = javaInfo.path;
   const runner = opts.spawnSyncImpl || spawnSync;
   const fileResults = [];

@@ -258,20 +258,45 @@ test("applyMorphePatches and restoreMorphePatches enforce Java 21, pass full arg
     assert.equal(resolveMorpheCliJar({ dataDir }).path, cliJar);
     assert.deepEqual(findTargetApks(apkDir), [apkPath]);
 
-    // First verify applyMorphePatches rejects JDK 17 before ever invoking the patcher.
-    assert.throws(
-      () =>
-        applyMorphePatches({
-          dataDir,
-          apkDir,
-          bundleDir: DEFAULT_BUNDLE_DIR,
-          mppPath: fakeMpp,
-          skipBuild: true,
-          javaBin: fakeJava,
-          spawnSyncImpl: () => ({ status: 0, stdout: "", stderr: 'openjdk version "17.0.21"' }),
-        }),
-      /Java 21\+/
-    );
+    // First verify applyMorphePatches returns a structured Java 21+ error (without throwing unhandled or running the patcher).
+    const jdk17Apply = applyMorphePatches({
+      dataDir,
+      apkDir,
+      bundleDir: DEFAULT_BUNDLE_DIR,
+      mppPath: fakeMpp,
+      skipBuild: true,
+      javaBin: fakeJava,
+      spawnSyncImpl: () => ({ status: 0, stdout: "", stderr: 'openjdk version "17.0.21"' }),
+    });
+    assert.equal(jdk17Apply.applied, false);
+    assert.match(jdk17Apply.error, /Java 21\+/);
+    assert.match(jdk17Apply.error, /class file version 65/);
+
+    // Verify missing .mpp returns structured error naming build scripts & JDK 17+.
+    const missingMpp = applyMorphePatches({
+      dataDir,
+      apkDir,
+      bundleDir: DEFAULT_BUNDLE_DIR,
+      mppPath: path.join(root, "missing.mpp"),
+      skipBuild: true,
+    });
+    assert.equal(missingMpp.applied, false);
+    assert.match(missingMpp.error, /build-morphe-patches\.ps1/);
+    assert.match(missingMpp.error, /JDK 17\+/);
+
+    // Verify empty APK directory reports searchedDirs clearly.
+    const emptyApkDir = path.join(root, "empty-apks");
+    fs.mkdirSync(emptyApkDir, { recursive: true });
+    const noApks = applyMorphePatches({
+      dataDir,
+      apkDir: emptyApkDir,
+      bundleDir: DEFAULT_BUNDLE_DIR,
+      mppPath: fakeMpp,
+      skipBuild: true,
+    });
+    assert.equal(noApks.applied, false);
+    assert.deepEqual(noApks.searchedDirs, [emptyApkDir]);
+    assert.match(noApks.reason, /searched directories/);
 
     const patchInvocations = [];
     const mockSpawn = (cmd, args) => {
