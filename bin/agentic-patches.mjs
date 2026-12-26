@@ -475,6 +475,41 @@ async function cmdAccounts(argv) {
   throw new Error(`Unknown accounts subcommand: ${sub}`);
 }
 
+const SUBCOMMAND_HELP = {
+  status: "Usage: agentic-patches status [--json]\n  Show patch, platform, prompt-sync, and sticker status.",
+  apply: "Usage: agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]\n  Apply runtime patches, stickers, and MCP registrations.",
+  restore: "Usage: agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]\n  Restore original unpatched files from backups.",
+  update: "Usage: agentic-patches update [--check] [--force]\n  Check for or install updates from GitHub.",
+  mods: "Usage: agentic-patches mods [status|off|on|enable <id>|disable <id>]\n  Inspect or toggle Antigravity mods.",
+  sticker: "Usage: agentic-patches sticker <list|get <id|emoji|gif> [--out <path>]|sync [--mirror-legacy]|audit [--fix]>\n  Manage transparent GIF stickers.",
+  prompt: "Usage: agentic-patches prompt <status [--json]|diff|sync [--from claude|antigravity|auto] [--dry-run]>\n  Inspect or sync Claude and Antigravity prompt files.",
+  accounts: "Usage: agentic-patches accounts <status|setup --remote <host>|--local|sync|add [name]|remove <name>|save <name>>\n  Manage synced Antigravity/Claude accounts.",
+  "agy-account": "Usage: agentic-patches agy-account <status|list|switch|usage|auto-switch> ...\n  Manage Antigravity account pool.",
+  "agy-agents": "Usage: agentic-patches agy-agents <list|get|whoami|send> ...\n  Inspect and message running Antigravity agents.",
+  "claude-account": "Usage: agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...\n  Manage Claude account pool.",
+  "host-desktop": "Usage: agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]\n  Register host-desktop-mcp or run its loopback HTTP bridge.",
+  "host-diag": "Usage: agentic-patches host-diag <bridge|register|install-service|uninstall-service|status> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]\n  Register host-diag-mcp, manage its service, or run its loopback HTTP bridge.",
+  "vibeos-mcp": "Usage: agentic-patches vibeos-mcp <register|serve|connector|status> [--host 127.0.0.1] [--port 8799] [--public-url <url>]\n  Register or serve vibeos-mcp.",
+};
+
+function printSubcommandHelp(cmd) {
+  const canonical =
+    cmd === "mod"
+      ? "mods"
+      : cmd === "stickers"
+        ? "sticker"
+        : cmd === "prompts"
+          ? "prompt"
+          : cmd === "account"
+            ? "accounts"
+            : cmd;
+  if (SUBCOMMAND_HELP[canonical]) {
+    console.log(SUBCOMMAND_HELP[canonical]);
+    return true;
+  }
+  return false;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
@@ -483,6 +518,10 @@ async function main() {
     return 0;
   }
   const rest = argv.slice(1);
+  if (rest.includes("--help") || rest.includes("-h")) {
+    if (!printSubcommandHelp(cmd)) printHelp();
+    return 0;
+  }
   if (cmd === "status") return cmdStatus(rest);
   if (cmd === "apply") return cmdApply(rest);
   if (cmd === "restore") return cmdRestore(rest);

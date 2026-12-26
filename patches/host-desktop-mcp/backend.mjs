@@ -30,11 +30,59 @@ export function buildAdbArgs(env = process.env, args = []) {
   return serial ? ["-s", String(serial).trim(), ...args] : [...args];
 }
 
-/** Escape arbitrary text for `adb shell input text <escaped>`. Spaces become %s and shell metacharacters are backslash-escaped. */
+/**
+ * Escape arbitrary ASCII text for `adb shell input text <escaped>`.
+ * Spaces become %s and shell/input metacharacters (including %, :, ,) are backslash-escaped.
+ */
 export function escapeAdbInputText(text) {
   return String(text ?? "")
-    .replace(/([\\'"`$&|;<>()[\]{}*?~#!])/g, "\\$1")
+    .replace(/([\\'"`$&|;<>()[\]{}*?~#!%:,])/g, "\\$1")
     .replace(/ /g, "%s");
+}
+
+/**
+ * Split text into Android `input` segments so literal `%s` is never turned into a space
+ * by AOSP's `input text` parser, newlines/tabs become keyevents, and non-ASCII fails loudly.
+ */
+export function splitAdbInputSegments(text) {
+  const str = String(text ?? "");
+  if (/[^\x00-\x7f]/.test(str)) {
+    throw new Error(
+      "Android 'input text' only supports ASCII characters; non-ASCII text requires an IME broadcast (e.g. ADBKeyboard) or clipboard paste."
+    );
+  }
+  const segments = [];
+  const normalized = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let buf = "";
+  const flushBuf = () => {
+    if (!buf) return;
+    // Prevent AOSP `input text` from interpreting literal `%s` as a space by splitting between `%` and `s`.
+    const parts = buf.split(/(%s)/);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part === "%s") {
+        segments.push({ kind: "text", value: "\\%" });
+        segments.push({ kind: "text", value: "s" });
+      } else {
+        segments.push({ kind: "text", value: escapeAdbInputText(part) });
+      }
+    }
+    buf = "";
+  };
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === "\n") {
+      flushBuf();
+      segments.push({ kind: "keyevent", keycode: "KEYCODE_ENTER" });
+    } else if (ch === "\t") {
+      flushBuf();
+      segments.push({ kind: "keyevent", keycode: "KEYCODE_TAB" });
+    } else {
+      buf += ch;
+    }
+  }
+  flushBuf();
+  return segments;
 }
 
 /** Safely single-quote a string argument for `adb shell <cmd> <arg>` (e.g. `cmd clipboard set`). */
@@ -44,27 +92,89 @@ export function escapeAdbShellArg(text) {
 
 export const ANDROID_SCREENSHOT_TIMEOUT_MS = 60_000;
 export const ANDROID_CMD_TIMEOUT_MS = 30_000;
+export const ANDROID_LONG_PRESS_MIN_MS = 500;
+export const ANDROID_LONG_PRESS_DEFAULT_MS = 700;
+export const ANDROID_SCROLL_FLING_MS = 120;
+export const ANDROID_DRAG_DEFAULT_MS = 350;
 
-const ANDROID_KEYCODE_MAP = {
-  Return: 66,
-  Escape: 111,
-  Tab: 61,
-  BackSpace: 67,
-  Delete: 112,
-  space: 62,
-  Up: 19,
-  Down: 20,
-  Left: 21,
-  Right: 22,
-  Home: 122,
-  End: 123,
-  Page_Up: 92,
-  Page_Down: 93,
-  back: 4,
-  home: 3,
-  recents: 187,
-  menu: 82,
+export const ANDROID_KEYCODE_MAP = {
+  return: "KEYCODE_ENTER",
+  enter: "KEYCODE_ENTER",
+  escape: "KEYCODE_ESCAPE",
+  esc: "KEYCODE_ESCAPE",
+  tab: "KEYCODE_TAB",
+  backspace: "KEYCODE_DEL",
+  del: "KEYCODE_DEL",
+  delete: "KEYCODE_FORWARD_DEL",
+  forward_del: "KEYCODE_FORWARD_DEL",
+  space: "KEYCODE_SPACE",
+  up: "KEYCODE_DPAD_UP",
+  arrowup: "KEYCODE_DPAD_UP",
+  down: "KEYCODE_DPAD_DOWN",
+  arrowdown: "KEYCODE_DPAD_DOWN",
+  left: "KEYCODE_DPAD_LEFT",
+  arrowleft: "KEYCODE_DPAD_LEFT",
+  right: "KEYCODE_DPAD_RIGHT",
+  arrowright: "KEYCODE_DPAD_RIGHT",
+  home: "KEYCODE_HOME",
+  move_home: "KEYCODE_MOVE_HOME",
+  end: "KEYCODE_MOVE_END",
+  move_end: "KEYCODE_MOVE_END",
+  pageup: "KEYCODE_PAGE_UP",
+  page_up: "KEYCODE_PAGE_UP",
+  pagedown: "KEYCODE_PAGE_DOWN",
+  page_down: "KEYCODE_PAGE_DOWN",
+  back: "KEYCODE_BACK",
+  recents: "KEYCODE_APP_SWITCH",
+  app_switch: "KEYCODE_APP_SWITCH",
+  overview: "KEYCODE_APP_SWITCH",
+  menu: "KEYCODE_MENU",
+  search: "KEYCODE_SEARCH",
+  volume_up: "KEYCODE_VOLUME_UP",
+  volup: "KEYCODE_VOLUME_UP",
+  volume_down: "KEYCODE_VOLUME_DOWN",
+  voldown: "KEYCODE_VOLUME_DOWN",
+  volume_mute: "KEYCODE_VOLUME_MUTE",
+  mute: "KEYCODE_VOLUME_MUTE",
+  power: "KEYCODE_POWER",
+  wakeup: "KEYCODE_WAKEUP",
+  wake: "KEYCODE_WAKEUP",
+  sleep: "KEYCODE_SLEEP",
+  paste: "KEYCODE_PASTE",
+  copy: "KEYCODE_COPY",
+  cut: "KEYCODE_CUT",
 };
+
+/** Resolve a desktop/mobile key name or KEYCODE_* token to an Android `input keyevent` keycode. */
+export function resolveAndroidKeycode(rawKey) {
+  const token = String(rawKey ?? "").trim();
+  if (!token) return null;
+  const upper = token.toUpperCase();
+  if (/^KEYCODE_[A-Z0-9_]+$/.test(upper)) return upper;
+  if (/^\d+$/.test(token)) return token;
+  const lower = token.toLowerCase();
+  if (ANDROID_KEYCODE_MAP[lower]) return ANDROID_KEYCODE_MAP[lower];
+  return null;
+}
+
+/**
+ * Scale (x, y) coordinates from sourceDims (e.g. screencap resolution) to deviceDims
+ * (e.g. `wm size` physical/override display resolution) when they differ.
+ */
+export function scaleAndroidCoordinates(x, y, sourceDims, deviceDims) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const sw = Number(sourceDims?.width);
+  const sh = Number(sourceDims?.height);
+  const dw = Number(deviceDims?.width);
+  const dh = Number(deviceDims?.height);
+  if (sw > 0 && sh > 0 && dw > 0 && dh > 0 && (sw !== dw || sh !== dh)) {
+    const sx = Math.max(0, Math.min(dw - 1, Math.round((x * dw) / sw)));
+    const sy = Math.max(0, Math.min(dh - 1, Math.round((y * dh) / sh)));
+    return { x: sx, y: sy, scaled: true };
+  }
+  return { x: rx, y: ry, scaled: false };
+}
 
 export const DEFAULT_BRIDGE_PORT = 17420;
 export const DEFAULT_FIREFOX_BIDI_URL = process.env.FIREFOX_BIDI_URL || "http://127.0.0.1:9222";
@@ -475,13 +585,13 @@ function runWithStdin(bin, args, input, opts = {}) {
   });
 }
 
-async function probeScreenGeometry(env = process.env) {
+async function probeScreenGeometry(env = process.env, execFileImpl = execFileAsync) {
   const outputs = [];
   if (isAndroidRuntime(env)) {
     const adb = findBinary(["adb", "adb.exe"], env) || "adb";
     let density = null;
     try {
-      const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "size"]), {
+      const { stdout } = await execFileImpl(adb, buildAdbArgs(env, ["shell", "wm", "size"]), {
         timeout: ANDROID_CMD_TIMEOUT_MS,
         env,
         windowsHide: true,
@@ -492,7 +602,7 @@ async function probeScreenGeometry(env = process.env) {
       if (m) outputs.push({ width: Number(m[1]), height: Number(m[2]), source: "android-wm" });
     } catch {}
     try {
-      const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "wm", "density"]), {
+      const { stdout } = await execFileImpl(adb, buildAdbArgs(env, ["shell", "wm", "density"]), {
         timeout: ANDROID_CMD_TIMEOUT_MS,
         env,
         windowsHide: true,
@@ -502,7 +612,7 @@ async function probeScreenGeometry(env = process.env) {
     } catch {}
     if (outputs.length === 0) {
       try {
-        const { stdout } = await execFileAsync(adb, buildAdbArgs(env, ["shell", "dumpsys", "window", "displays"]), {
+        const { stdout } = await execFileImpl(adb, buildAdbArgs(env, ["shell", "dumpsys", "window", "displays"]), {
           timeout: ANDROID_CMD_TIMEOUT_MS,
           env,
           windowsHide: true,
@@ -945,6 +1055,34 @@ export class HostDesktopBackend {
     this.env = opts.env || process.env;
     this.screenshotDir = opts.screenshotDir || DEFAULT_SCREENSHOT_DIR;
     this.firefox = new FirefoxBiDiClient({ baseUrl: opts.firefoxBiDiUrl || DEFAULT_FIREFOX_BIDI_URL });
+    this._execFile = opts.execFile || execFileAsync;
+    this._runWithStdin = opts.runWithStdin || runWithStdin;
+    this._findBinary = opts.findBinary || findBinary;
+    this._androidDeviceGeometry = opts.deviceGeometry || null;
+    this._lastAndroidScreencapDims = opts.screencapDims || null;
+  }
+
+  async _getAndroidDeviceGeometry({ refresh = false } = {}) {
+    if (!refresh && this._androidDeviceGeometry?.width > 0 && this._androidDeviceGeometry?.height > 0) {
+      return this._androidDeviceGeometry;
+    }
+    const geom = await probeScreenGeometry(this.env, this._execFile);
+    if (geom?.width > 0 && geom?.height > 0) {
+      this._androidDeviceGeometry = geom;
+    }
+    return geom;
+  }
+
+  async _resolveAndroidPoint(x, y, { sourceWidth, sourceHeight } = {}) {
+    const sourceDims =
+      Number(sourceWidth) > 0 && Number(sourceHeight) > 0
+        ? { width: Number(sourceWidth), height: Number(sourceHeight) }
+        : this._lastAndroidScreencapDims;
+    if (!sourceDims || !(sourceDims.width > 0 && sourceDims.height > 0)) {
+      return { x: Math.round(x), y: Math.round(y), scaled: false };
+    }
+    const deviceDims = await this._getAndroidDeviceGeometry();
+    return scaleAndroidCoordinates(x, y, sourceDims, deviceDims);
   }
 
   _requirePointer() {
@@ -971,9 +1109,14 @@ export class HostDesktopBackend {
     const session = detectSessionInfo(this.env);
     const backends = detectDesktopBackends(this.env);
     const [screen, ffReachable] = await Promise.all([
-      session.hasLocalDisplay ? probeScreenGeometry(this.env) : Promise.resolve({ width: null, height: null, outputs: [] }),
+      session.hasLocalDisplay
+        ? probeScreenGeometry(this.env, this._execFile)
+        : Promise.resolve({ width: null, height: null, outputs: [] }),
       this.firefox.isReachable(400),
     ]);
+    if (session.platform === "android" && screen?.width > 0 && screen?.height > 0) {
+      this._androidDeviceGeometry = screen;
+    }
     return {
       ...session,
       screen,
@@ -1007,7 +1150,7 @@ export class HostDesktopBackend {
 
     const { name, bin } = backends.screenshot;
     if (name === "android-adb") {
-      const { stdout } = await execFileAsync(bin, buildAdbArgs(this.env, ["exec-out", "screencap", "-p"]), {
+      const { stdout } = await this._execFile(bin, buildAdbArgs(this.env, ["exec-out", "screencap", "-p"]), {
         timeout: ANDROID_SCREENSHOT_TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
         encoding: "buffer",
@@ -1040,6 +1183,9 @@ export class HostDesktopBackend {
 
     const buf = fs.readFileSync(targetPath);
     const dims = parsePngDimensions(buf);
+    if (name === "android-adb" && dims.width > 0 && dims.height > 0) {
+      this._lastAndroidScreencapDims = { width: dims.width, height: dims.height };
+    }
     return {
       meta: {
         path: targetPath,
@@ -1061,15 +1207,11 @@ export class HostDesktopBackend {
     const py = Math.round(y);
     const { name, bin } = this._requirePointer();
     if (name === "android-adb") {
-      try {
-        await execFileAsync(
-          bin,
-          buildAdbArgs(this.env, ["shell", "input", "motionevent", "MOVE", String(px), String(py)]),
-          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
-        );
-      } catch {}
+      throw new Error(
+        "desktop_move (pointer hover) is not supported on Android touch devices (android-adb). Use desktop_click (tap/long-press) or desktop_drag (swipe) instead."
+      );
     } else if (name === "powershell-win32") {
-      await execFileAsync(
+      await this._execFile(
         bin,
         [
           "-NoProfile",
@@ -1095,7 +1237,7 @@ export class HostDesktopBackend {
     return { ok: true, backend: name, x: px, y: py };
   }
 
-  async click({ x, y, button = "left", clicks = 1 } = {}) {
+  async click({ x, y, button = "left", clicks = 1, longPress = false, durationMs, intervalMs, sourceWidth, sourceHeight } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error("numeric x and y are required");
     }
@@ -1109,13 +1251,21 @@ export class HostDesktopBackend {
 
     const { name, bin } = this._requirePointer();
     if (name === "android-adb") {
+      if (longPress || (Number.isFinite(durationMs) && durationMs >= ANDROID_LONG_PRESS_MIN_MS)) {
+        return this.longPress({ x, y, durationMs, sourceWidth, sourceHeight });
+      }
+      if (count === 2) {
+        return this.doubleTap({ x, y, intervalMs, sourceWidth, sourceHeight });
+      }
+      const pt = await this._resolveAndroidPoint(x, y, { sourceWidth, sourceHeight });
       for (let i = 0; i < count; i++) {
-        await execFileAsync(
+        await this._execFile(
           bin,
-          buildAdbArgs(this.env, ["shell", "input", "tap", String(px), String(py)]),
+          buildAdbArgs(this.env, ["shell", "input", "tap", String(pt.x), String(pt.y)]),
           { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
+      return { ok: true, backend: name, gesture: "tap", x: pt.x, y: pt.y, scaled: pt.scaled, button: btn, clicks: count };
     } else if (name === "powershell-win32") {
       const down = btn === "left" ? "0x0002" : btn === "right" ? "0x0008" : "0x0020";
       const up = btn === "left" ? "0x0004" : btn === "right" ? "0x0010" : "0x0040";
@@ -1154,7 +1304,70 @@ export class HostDesktopBackend {
     return { ok: true, backend: name, x: px, y: py, button: btn, clicks: count };
   }
 
-  async drag({ x1, y1, x2, y2 } = {}) {
+  async longPress({ x, y, durationMs = ANDROID_LONG_PRESS_DEFAULT_MS, sourceWidth, sourceHeight } = {}) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error("numeric x and y are required");
+    }
+    const { name, bin } = this._requirePointer();
+    if (name !== "android-adb") {
+      throw new Error(`longPress is only supported on android-adb (current pointer backend: ${name})`);
+    }
+    const pt = await this._resolveAndroidPoint(x, y, { sourceWidth, sourceHeight });
+    const duration = Math.max(ANDROID_LONG_PRESS_MIN_MS, Math.round(Number(durationMs) || ANDROID_LONG_PRESS_DEFAULT_MS));
+    await this._execFile(
+      bin,
+      buildAdbArgs(this.env, ["shell", "input", "swipe", String(pt.x), String(pt.y), String(pt.x), String(pt.y), String(duration)]),
+      { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
+    );
+    return { ok: true, backend: name, gesture: "long_press", x: pt.x, y: pt.y, scaled: pt.scaled, durationMs: duration };
+  }
+
+  async doubleTap({ x, y, intervalMs = 60, sourceWidth, sourceHeight } = {}) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error("numeric x and y are required");
+    }
+    const { name, bin } = this._requirePointer();
+    if (name !== "android-adb") {
+      return this.click({ x, y, button: "left", clicks: 2 });
+    }
+    const pt = await this._resolveAndroidPoint(x, y, { sourceWidth, sourceHeight });
+    const gap = Math.max(0, Math.min(250, Math.round(Number(intervalMs ?? 60))));
+    const tapArgs = buildAdbArgs(this.env, ["shell", "input", "tap", String(pt.x), String(pt.y)]);
+    await this._execFile(bin, tapArgs, { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true });
+    if (gap > 0) {
+      await new Promise((r) => setTimeout(r, gap));
+    }
+    await this._execFile(bin, tapArgs, { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true });
+    return { ok: true, backend: name, gesture: "double_tap", x: pt.x, y: pt.y, scaled: pt.scaled, clicks: 2, intervalMs: gap };
+  }
+
+  async gesture({ type, x, y, x1, y1, x2, y2, durationMs, intervalMs, sourceWidth, sourceHeight } = {}) {
+    const kind = String(type || "").trim().toLowerCase();
+    if (!kind) throw new Error("gesture type is required");
+    if (["pinch", "zoom", "pinch_in", "pinch_out", "multi_touch", "multitouch"].includes(kind)) {
+      throw new Error(
+        `Multi-touch gesture "${kind}" is not supported on android-adb (adb shell input is single-touch only).`
+      );
+    }
+    if (kind === "tap") {
+      return this.click({ x, y, clicks: 1, sourceWidth, sourceHeight });
+    }
+    if (kind === "double_tap" || kind === "doubletap") {
+      return this.doubleTap({ x, y, intervalMs, sourceWidth, sourceHeight });
+    }
+    if (kind === "long_press" || kind === "longpress") {
+      return this.longPress({ x, y, durationMs, sourceWidth, sourceHeight });
+    }
+    if (kind === "swipe" || kind === "drag") {
+      return this.drag({ x1, y1, x2, y2, durationMs, sourceWidth, sourceHeight });
+    }
+    if (kind === "fling") {
+      return this.drag({ x1, y1, x2, y2, durationMs: durationMs ?? ANDROID_SCROLL_FLING_MS, sourceWidth, sourceHeight });
+    }
+    throw new Error(`Unsupported gesture type: ${type}`);
+  }
+
+  async drag({ x1, y1, x2, y2, durationMs = ANDROID_DRAG_DEFAULT_MS, sourceWidth, sourceHeight } = {}) {
     if ([x1, y1, x2, y2].some((v) => !Number.isFinite(v))) {
       throw new Error("numeric x1, y1, x2, y2 are required");
     }
@@ -1164,11 +1377,15 @@ export class HostDesktopBackend {
     const by = Math.round(y2);
     const { name, bin } = this._requirePointer();
     if (name === "android-adb") {
-      await execFileAsync(
+      const p1 = await this._resolveAndroidPoint(x1, y1, { sourceWidth, sourceHeight });
+      const p2 = await this._resolveAndroidPoint(x2, y2, { sourceWidth, sourceHeight });
+      const duration = Math.max(50, Math.round(Number(durationMs) || ANDROID_DRAG_DEFAULT_MS));
+      await this._execFile(
         bin,
-        buildAdbArgs(this.env, ["shell", "input", "swipe", String(ax), String(ay), String(bx), String(by), "300"]),
+        buildAdbArgs(this.env, ["shell", "input", "swipe", String(p1.x), String(p1.y), String(p2.x), String(p2.y), String(duration)]),
         { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
       );
+      return { ok: true, backend: name, gesture: "swipe", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, durationMs: duration };
     } else if (name === "powershell-win32") {
       await execFileAsync(
         bin,
@@ -1208,29 +1425,50 @@ export class HostDesktopBackend {
     return { ok: true, backend: name, x1: ax, y1: ay, x2: bx, y2: by };
   }
 
-  async scroll({ x, y, deltaY } = {}) {
+  async scroll({ x, y, deltaY, durationMs = ANDROID_SCROLL_FLING_MS, sourceWidth, sourceHeight } = {}) {
     if (!Number.isFinite(deltaY) || deltaY === 0) {
       throw new Error("non-zero numeric deltaY is required");
     }
     const { name, bin } = this._requirePointer();
-    if (typeof x === "number" && typeof y === "number") {
-      await this.move({ x, y });
-    }
     const steps = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100) || 1));
     const wheelDir = deltaY > 0 ? -steps : steps;
     if (name === "android-adb") {
-      const sx = typeof x === "number" ? Math.round(x) : 540;
-      const sy = typeof y === "number" ? Math.round(y) : 960;
-      const dist = Math.min(600, Math.max(120, Math.abs(Math.round(deltaY))));
-      const ey = deltaY > 0 ? Math.max(50, sy - dist) : sy + dist;
-      await execFileAsync(
+      const geom = await this._getAndroidDeviceGeometry();
+      const hasGeom = geom?.width > 0 && geom?.height > 0;
+      let sx;
+      let sy;
+      if (typeof x === "number" && typeof y === "number") {
+        const pt = await this._resolveAndroidPoint(x, y, { sourceWidth, sourceHeight });
+        sx = pt.x;
+        sy = pt.y;
+      } else {
+        if (!hasGeom) {
+          throw new Error("Unable to determine Android screen dimensions via wm size; pass explicit (x, y) coordinates.");
+        }
+        sx = Math.round(geom.width / 2);
+        sy = Math.round(geom.height / 2);
+      }
+      const maxDist = hasGeom ? Math.round(geom.height * 0.6) : 600;
+      const dist = Math.min(maxDist, Math.max(120, Math.abs(Math.round(deltaY))));
+      const margin = hasGeom ? Math.max(20, Math.round(geom.height * 0.05)) : 50;
+      // Touch scroll semantics: positive deltaY scrolls viewport DOWN (finger swipes UP, y1 > y2);
+      // negative deltaY scrolls viewport UP (finger swipes DOWN, y1 < y2).
+      const rawEy = deltaY > 0 ? sy - dist : sy + dist;
+      const ey = hasGeom ? Math.max(margin, Math.min(geom.height - margin, rawEy)) : Math.max(margin, rawEy);
+      const duration = Math.max(50, Math.round(Number(durationMs) || ANDROID_SCROLL_FLING_MS));
+      await this._execFile(
         bin,
-        buildAdbArgs(this.env, ["shell", "input", "swipe", String(sx), String(sy), String(sx), String(ey), "250"]),
+        buildAdbArgs(this.env, ["shell", "input", "swipe", String(sx), String(sy), String(sx), String(ey), String(duration)]),
         { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
       );
-    } else if (name === "powershell-win32") {
+      return { ok: true, backend: name, gesture: "scroll", x: sx, y: sy, endY: ey, deltaY, durationMs: duration, steps };
+    }
+    if (typeof x === "number" && typeof y === "number") {
+      await this.move({ x, y });
+    }
+    if (name === "powershell-win32") {
       const wheelDelta = (deltaY > 0 ? -120 : 120) * steps;
-      await execFileAsync(
+      await this._execFile(
         bin,
         [
           "-NoProfile",
@@ -1257,22 +1495,39 @@ export class HostDesktopBackend {
     return { ok: true, backend: name, x: x ?? null, y: y ?? null, deltaY, steps };
   }
 
-  async type({ text, submit = false } = {}) {
+  async type({ text, submit = false, focusEnd = false } = {}) {
     if (typeof text !== "string") throw new Error("text is required");
     const { name, bin } = this._requireKeyboard();
     if (name === "android-adb") {
-      if (text.length > 0) {
-        const escaped = escapeAdbInputText(text);
-        await execFileAsync(
+      if (focusEnd) {
+        await this._execFile(
           bin,
-          buildAdbArgs(this.env, ["shell", "input", "text", escaped]),
+          buildAdbArgs(this.env, ["shell", "input", "keyevent", "KEYCODE_MOVE_END"]),
           { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
+      if (text.length > 0) {
+        const segments = splitAdbInputSegments(text);
+        for (const seg of segments) {
+          if (seg.kind === "keyevent") {
+            await this._execFile(
+              bin,
+              buildAdbArgs(this.env, ["shell", "input", "keyevent", seg.keycode]),
+              { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
+            );
+          } else {
+            await this._execFile(
+              bin,
+              buildAdbArgs(this.env, ["shell", "input", "text", seg.value]),
+              { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
+            );
+          }
+        }
+      }
       if (submit) {
-        await execFileAsync(
+        await this._execFile(
           bin,
-          buildAdbArgs(this.env, ["shell", "input", "keyevent", "66"]),
+          buildAdbArgs(this.env, ["shell", "input", "keyevent", "KEYCODE_ENTER"]),
           { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       }
@@ -1322,21 +1577,53 @@ export class HostDesktopBackend {
     const parsed = parseDesktopKeyChord(key);
     const { name, bin } = this._requireKeyboard();
     if (name === "android-adb") {
-      const code = ANDROID_KEYCODE_MAP[parsed.xKey] ?? ANDROID_KEYCODE_MAP[parsed.key.toLowerCase()];
-      if (code !== undefined) {
-        await execFileAsync(
+      if (parsed.modifiers.length > 0) {
+        const singleCtrl = parsed.modifiers.length === 1 && parsed.modifiers[0] === "ctrl";
+        const chordKey = parsed.key.toLowerCase();
+        const chordCode = singleCtrl
+          ? chordKey === "c"
+            ? "KEYCODE_COPY"
+            : chordKey === "v"
+              ? "KEYCODE_PASTE"
+              : chordKey === "x"
+                ? "KEYCODE_CUT"
+                : null
+          : null;
+        if (!chordCode) {
+          throw new Error(
+            `Unsupported Android modifier key chord "${parsed.raw}": adb shell input keyevent only supports single keycodes (ctrl+c/ctrl+v/ctrl+x are mapped to KEYCODE_COPY/KEYCODE_PASTE/KEYCODE_CUT).`
+          );
+        }
+        await this._execFile(
           bin,
-          buildAdbArgs(this.env, ["shell", "input", "keyevent", String(code)]),
-          { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
-        );
-      } else if (parsed.key.length === 1) {
-        await execFileAsync(
-          bin,
-          buildAdbArgs(this.env, ["shell", "input", "text", escapeAdbInputText(parsed.key)]),
+          buildAdbArgs(this.env, ["shell", "input", "keyevent", chordCode]),
           { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
         );
       } else {
-        throw new Error(`Unsupported Android keyevent: ${parsed.key}`);
+        const code = resolveAndroidKeycode(parsed.key) ?? resolveAndroidKeycode(parsed.xKey);
+        if (code !== null) {
+          await this._execFile(
+            bin,
+            buildAdbArgs(this.env, ["shell", "input", "keyevent", code]),
+            { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
+          );
+        } else if (parsed.key.length === 1) {
+          const segments = splitAdbInputSegments(parsed.key);
+          for (const seg of segments) {
+            await this._execFile(
+              bin,
+              buildAdbArgs(
+                this.env,
+                seg.kind === "keyevent"
+                  ? ["shell", "input", "keyevent", seg.keycode]
+                  : ["shell", "input", "text", seg.value]
+              ),
+              { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
+            );
+          }
+        } else {
+          throw new Error(`Unsupported Android keyevent: ${parsed.key}`);
+        }
       }
     } else if (name === "powershell-win32") {
       const sendKeysMap = {
@@ -1422,7 +1709,7 @@ export class HostDesktopBackend {
     let stdout = "";
     if (name === "android-adb") {
       try {
-        const res = await execFileAsync(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
+        const res = await this._execFile(pasteBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "get"]), {
           timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
@@ -1433,11 +1720,13 @@ export class HostDesktopBackend {
         }
         stdout = res.stdout || "";
       } catch (err) {
-        const termuxGet = findBinary("termux-clipboard-get", this.env);
+        const termuxGet = this._findBinary("termux-clipboard-get", this.env);
         if (termuxGet) {
-          ({ stdout } = await execFileAsync(termuxGet, [], { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env }));
+          ({ stdout } = await this._execFile(termuxGet, [], { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env }));
         } else {
-          throw new Error(`Android clipboard get failed (cmd clipboard unsupported and termux-clipboard-get not installed): ${err?.message || err}`);
+          throw new Error(
+            `Android clipboard get failed (cmd clipboard unsupported on this ROM and termux-clipboard-get not installed; install Termux:API to enable clipboard access): ${err?.message || err}`
+          );
         }
       }
     } else if (name === "powershell-win32") {
@@ -1470,7 +1759,7 @@ export class HostDesktopBackend {
     const { name, copyBin } = backends.clipboard;
     if (name === "android-adb") {
       try {
-        const res = await execFileAsync(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", escapeAdbShellArg(text)]), {
+        const res = await this._execFile(copyBin, buildAdbArgs(this.env, ["shell", "cmd", "clipboard", "set", escapeAdbShellArg(text)]), {
           timeout: ANDROID_CMD_TIMEOUT_MS,
           env: this.env,
           windowsHide: true,
@@ -1480,11 +1769,13 @@ export class HostDesktopBackend {
           throw new Error(res.stderr?.trim() || res.stdout?.trim() || "cmd clipboard unsupported");
         }
       } catch (err) {
-        const termuxSet = findBinary("termux-clipboard-set", this.env);
+        const termuxSet = this._findBinary("termux-clipboard-set", this.env);
         if (termuxSet) {
-          await runWithStdin(termuxSet, [], text, { env: this.env });
+          await this._runWithStdin(termuxSet, [], text, { env: this.env });
         } else {
-          throw new Error(`Android clipboard set failed (cmd clipboard unsupported and termux-clipboard-set not installed): ${err?.message || err}`);
+          throw new Error(
+            `Android clipboard set failed (cmd clipboard unsupported on this ROM and termux-clipboard-set not installed; install Termux:API to enable clipboard access): ${err?.message || err}`
+          );
         }
       }
     } else if (name === "powershell-win32") {
@@ -1518,7 +1809,7 @@ export class HostDesktopBackend {
     }
     const { name: launcherName } = backends.launcher || {};
     if (!useFirefox && launcherName === "android-adb") {
-      await execFileAsync(
+      await this._execFile(
         bin,
         buildAdbArgs(this.env, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]),
         { timeout: ANDROID_CMD_TIMEOUT_MS, env: this.env, windowsHide: true }
@@ -1552,6 +1843,12 @@ export class HostDesktopBackend {
         return { screenshot: await this.screenshot(args) };
       case "desktop_click":
         return { data: await this.click(args) };
+      case "desktop_long_press":
+        return { data: await this.longPress(args) };
+      case "desktop_double_tap":
+        return { data: await this.doubleTap(args) };
+      case "desktop_gesture":
+        return { data: await this.gesture(args) };
       case "desktop_move":
         return { data: await this.move(args) };
       case "desktop_drag":

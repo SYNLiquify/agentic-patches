@@ -34,6 +34,13 @@ bash install-android.sh --mcp-config "$HOME/.gemini/config/mcp_config.json"
 
 The script is idempotent: it installs `nodejs`, `git`, and `android-tools` (`adb`) via `pkg`, clones/updates `$HOME/agentic-patches`, runs `npm install`, creates `$HOME/.config/agentic-patches` and `$HOME/.local/share/antigravity-patch`, and registers `host-desktop-mcp`, `host-diag-mcp`, `kali-mcp`, and `vibeos-mcp` in the target MCP config file. `ADB_SERIAL` is omitted by default so single-device USB setups work out of the box; set `ADB_SERIAL=127.0.0.1:5555` before running the script if you want TCP adb persisted in `mcp_config.json`.
 
+Installer CLI flags (`scripts/install-android.sh`):
+
+- `--mcp-config <path>` — target MCP config file (default: `$HOME/.gemini/config/mcp_config.json`)
+- `--repo-dir <dir>` — local checkout directory (default: `$HOME/agentic-patches`)
+- `--repo-url <url>` — git remote URL to clone (default: `$AGENTIC_PATCHES_REPO_URL` or `https://github.com/Fracital/agentic-patches.git`)
+- `-h`, `--help` — print installer usage and exit without modifying anything
+
 ## ADB Setup (USB and TCP)
 
 Both `host-desktop-mcp` and `host-diag-mcp` use `adb` on Android and honor `ADB_SERIAL` (or `ANDROID_SERIAL`):
@@ -75,21 +82,48 @@ Optional loopback HTTP bridges (authenticated with Bearer token):
 |---|---|---|
 | `core/platform.mjs` (`isAndroid`, `getPlatform`, paths) | **Works** | Detects native Termux and Android proot/chroot before Linux |
 | `host-desktop-mcp` (`desktop_screenshot`) | **Works (via `adb`)** | `adb exec-out screencap -p` raw PNG Buffer + IHDR dimension parse |
-| `host-desktop-mcp` (`click`, `drag`, `scroll`, `move`) | **Works (via `adb`)** | `input tap`, `input swipe`, `input motionevent MOVE` |
-| `host-desktop-mcp` (`type`, `key`) | **Works (via `adb`)** | `input text` (`%s` + metachar escaping) and `input keyevent` |
+| `host-desktop-mcp` (`click`, `long_press`, `double_tap`, `drag`, `scroll`) | **Works (via `adb`)** | `input tap`, `input swipe` (scaled via `wm size` vs screencap dims); `desktop_move` (hover) fails loudly |
+| `host-desktop-mcp` (`type`, `key`) | **Works (via `adb`)** | `input text` (metachar + `%s` split + ASCII check) and `input keyevent KEYCODE_*` |
 | `host-desktop-mcp` (`clipboard_get`, `clipboard_set`) | **Partial** | Uses `cmd clipboard get/set`, falls back to `termux-clipboard-get/set` |
 | `host-desktop-mcp` (`screen_info`, `open_url`) | **Works (via `adb`)** | `wm size` / `wm density` / `dumpsys window displays`, `am start VIEW` |
 | `host-desktop-mcp` (`firefox_*` BiDi tools) | **Unsupported** | Desktop Firefox WebDriver BiDi only |
 | `host-diag-mcp` (`system_health`, `network`, `logs`, `services`) | **Works (via `adb`)** | `getprop`, `/proc/loadavg`, `/proc/meminfo`, `dumpsys battery/connectivity/services`, `logcat` |
 | `host-diag-mcp` (`antigravity` diag) | **Adapted** | Lists 3rd-party packages (`pm list packages -3`), resumed activity, recent `logcat` |
 | `host-diag-mcp` (`notify`, `consent_dialog`) | **Works / Partial** | `cmd notification post` + `termux-notification`; consent via `termux-dialog confirm` |
-| `host-diag-mcp` systemd user service | **Skipped cleanly** | Linux systemd-only; guarded with `process.platform !== "linux"` |
+| `host-diag-mcp` systemd user service | **Skipped cleanly** | Linux systemd-only; guarded with `platform !== "linux" \|\| isAndroidRuntime(...)` |
 | `personaMod.js` (personas, MiniMax auth, sticker manifest) | **Works** | Resolves Termux `~/.config/agentic-patches` & rewrites sticker manifest path |
 | `accountProxy.js` (MiniMax/Kali `gemini` system-prompt overrides) | **Works** | Guarded for `win32 || android` (Linux/macOS unchanged) |
 | `remoteMcpServer.js` (shell exec) | **Works** | Uses `$PREFIX/bin/bash` (fallback `sh`) instead of `/bin/bash` |
 | `patches/antigravity/index.mjs` (`app.asar` & ELF LS patches) | **Skipped cleanly** | Desktop Electron / ELF64 x86_64 only; skipped without error on Android |
 | `cosBridge.js` / `cosEmbedded.js` / `electron-chat-mcp` | **Unsupported** | Desktop Electron / X11 Chat-on-Steroids apps |
 | `kali-mcp` / `agent-mail-mcp` / `stomp-mcp` | **Works** | Pure Node.js built-ins, zero native deps |
+
+## Mobile Touch & Gesture Semantics (`android-adb`)
+
+`patches/host-desktop-mcp/backend.mjs` implements touch-native Android semantics over `adb` rather than desktop mouse emulation:
+
+- **Coordinate scaling (`wm size` vs `screencap`):** `probeScreenGeometry()` queries `adb shell wm size` (preferring `Override size:` over `Physical size:`, falling back to `dumpsys window displays`) and `wm density` at runtime — no display dimensions are hardcoded. Whenever `screencap -p` PNG dimensions (or explicit `sourceWidth`/`sourceHeight`) differ from the device's `wm size`, `scaleAndroidCoordinates()` rescales `(x, y)` proportionally into device coordinates and clamps to `[0, width - 1]` / `[0, height - 1]` before emitting `input tap` or `input swipe`.
+- **Tap:** `adb shell input tap <x> <y>` (`click({ x, y, clicks: 1 })` or `gesture({ type: "tap", x, y })`).
+- **Double tap:** two `adb shell input tap <x> <y>` calls separated by `intervalMs` (default `60ms`, clamped `0..250ms` to stay inside Android's double-tap window), via `doubleTap()`, `click({ x, y, clicks: 2 })`, or `gesture({ type: "double_tap", x, y })`.
+- **Long press:** `adb shell input swipe <x> <y> <x> <y> <durationMs>` with identical start/end coordinates and `durationMs >= 500` (default `700ms`), via `longPress()`, `click({ x, y, longPress: true, durationMs })`, or `gesture({ type: "long_press", x, y, durationMs })`.
+- **Drag / Swipe:** `adb shell input swipe <x1> <y1> <x2> <y2> <durationMs>` (default `350ms` for controlled drag, `120ms` for `gesture({ type: "fling", ... })`).
+- **Scroll & Y-axis convention:** Android screen coordinates grow **downward** (`y = 0` at top).
+  - Positive `deltaY` (scroll viewport **down** to reveal lower content) swipes the finger **up** (`y1 > y2`, `ey = sy - dist`).
+  - Negative `deltaY` (scroll viewport **up** to reveal higher content) swipes the finger **down** (`y1 < y2`, `ey = sy + dist`).
+  - When `(x, y)` are omitted, the swipe starts at the runtime display center (`wm size / 2`) and clamps `ey` within a 5% vertical margin. Default duration is a fling-capable `120ms`. `scroll()` never calls `move()` on Android.
+- **Text input (`type`) & escaping:**
+  - `escapeAdbInputText()` backslash-escapes `\ ' " ` $ & | ; < > ( ) [ ] { } * ? ~ # ! % : ,` and converts ASCII spaces to `%s`.
+  - Because AOSP's `input text` unconditionally replaces `%s` with a space, `splitAdbInputSegments()` splits literal `%s` in user input into two separate `adb shell input text` calls (`\%` then `s`) so literal `%s` is preserved verbatim.
+  - `\n` becomes `adb shell input keyevent KEYCODE_ENTER`; `\t` becomes `adb shell input keyevent KEYCODE_TAB`. Optional `focusEnd: true` sends `KEYCODE_MOVE_END` before typing.
+  - Non-ASCII characters fail loudly with a clear error explaining that `input text` is ASCII-only (use an IME broadcast such as ADBKeyboard or clipboard paste).
+- **Mobile navigation & hardware keys (`key`):** `resolveAndroidKeycode()` maps friendly names and passes through canonical `KEYCODE_*` tokens to `adb shell input keyevent <KEYCODE_*>`: `KEYCODE_BACK`, `KEYCODE_HOME`, `KEYCODE_APP_SWITCH`, `KEYCODE_ENTER`, `KEYCODE_DEL`, `KEYCODE_FORWARD_DEL`, `KEYCODE_TAB`, `KEYCODE_SEARCH`, `KEYCODE_MENU`, `KEYCODE_VOLUME_UP`, `KEYCODE_VOLUME_DOWN`, `KEYCODE_VOLUME_MUTE`, `KEYCODE_POWER`, `KEYCODE_WAKEUP`, `KEYCODE_SLEEP`, `KEYCODE_MOVE_HOME`, `KEYCODE_MOVE_END`, `KEYCODE_DPAD_*`, `KEYCODE_COPY`/`KEYCODE_CUT`/`KEYCODE_PASTE`.
+
+### Honest Android Limits
+
+- **No pointer hover (`desktop_move`):** Touch devices have no cursor hover and `input motionevent MOVE` is ROM-dependent; `move()` fails loudly on `android-adb` instead of silently succeeding.
+- **Single-touch only:** `adb shell input` cannot inject multi-touch events; `gesture({ type: "pinch" | "zoom" | "multi_touch" })` fails loudly with an explicit single-touch error.
+- **Linear swipe interpolation:** `adb shell input swipe` linearly interpolates points over `durationMs` without an ease-in/ease-out velocity curve.
+- **ROM-dependent clipboard:** `adb shell cmd clipboard get/set` is unavailable on some stock Android 13+ builds (`"No shell command implementation."` on stderr with exit 0). The backend detects this error, falls back to `termux-clipboard-get`/`termux-clipboard-set` (Termux:API) when installed, and otherwise throws an actionable error.
 
 ## ADB Backend vs. APK-Level Patching (Morphe)
 

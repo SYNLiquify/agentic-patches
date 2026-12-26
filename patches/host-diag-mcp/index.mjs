@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isAndroidRuntime } from "./backend.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const HOST_DIAG_MCP_SCRIPT_PATH = path.join(__dirname, "server.mjs");
@@ -104,7 +105,7 @@ WantedBy=default.target
 export function installHostDiagBridgeService(opts = {}) {
   const platform = opts.platform || process.platform;
   const hostname = opts.hostname || os.hostname();
-  if (platform !== "linux") {
+  if (platform !== "linux" || isAndroidRuntime(opts.env || process.env, platform)) {
     return { installed: false, skipped: true, reason: "unsupported_platform" };
   }
   if (!opts.force && hostname === "devbox") {
@@ -155,11 +156,11 @@ export function installHostDiagBridgeService(opts = {}) {
 }
 
 export function uninstallHostDiagBridgeService(opts = {}) {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" || isAndroidRuntime(opts.env || process.env, process.platform)) {
     return {
       uninstalled: false,
       skipped: true,
-      reason: `systemd user service is Linux-only (current platform: ${process.platform})`,
+      reason: `systemd user service is Linux-only (current platform: ${isAndroidRuntime(opts.env || process.env, process.platform) ? "android" : process.platform})`,
       serviceName: HOST_DIAG_SERVICE_NAME,
     };
   }
@@ -185,14 +186,14 @@ export function uninstallHostDiagBridgeService(opts = {}) {
 }
 
 export function getHostDiagBridgeServiceStatus(opts = {}) {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" || isAndroidRuntime(opts.env || process.env, process.platform)) {
     return {
       serviceName: HOST_DIAG_SERVICE_NAME,
       exists: false,
       active: "unsupported",
       enabled: "unsupported",
       skipped: true,
-      reason: `systemd user service is Linux-only (current platform: ${process.platform})`,
+      reason: `systemd user service is Linux-only (current platform: ${isAndroidRuntime(opts.env || process.env, process.platform) ? "android" : process.platform})`,
     };
   }
   const homeDir = opts.homeDir || os.homedir();

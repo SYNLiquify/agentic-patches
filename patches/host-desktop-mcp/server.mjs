@@ -50,7 +50,8 @@ export const HOST_DESKTOP_TOOLS = [
   },
   {
     name: "desktop_click",
-    description: "Move pointer to (x, y) and click a mouse button (left, right, or middle) once or twice.",
+    description:
+      "Move pointer to (x, y) and click a mouse button (left, right, or middle) once or twice. On Android touch devices, performs tap, double-tap (clicks: 2), or long-press (longPress: true or durationMs >= 500).",
     inputSchema: {
       type: "object",
       properties: {
@@ -61,9 +62,61 @@ export const HOST_DESKTOP_TOOLS = [
           enum: ["left", "right", "middle"],
           description: "Mouse button (default left).",
         },
-        clicks: { type: "integer", description: "Click count: 1 for single click, 2 for double click (default 1)." },
+        clicks: { type: "integer", description: "Click count: 1 for single click/tap, 2 for double click/tap (default 1)." },
+        longPress: { type: "boolean", description: "On Android touch devices, hold at (x, y) for durationMs (>= 500ms)." },
+        durationMs: { type: "integer", description: "Optional hold duration in ms for Android long-press (default 700, min 500)." },
       },
       required: ["x", "y"],
+    },
+  },
+  {
+    name: "desktop_long_press",
+    description: "Long-press at (x, y) on an Android touch device using a stationary swipe with duration >= 500ms.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "Screen X coordinate in pixels." },
+        y: { type: "number", description: "Screen Y coordinate in pixels." },
+        durationMs: { type: "integer", description: "Hold duration in ms (default 700, minimum 500)." },
+      },
+      required: ["x", "y"],
+    },
+  },
+  {
+    name: "desktop_double_tap",
+    description: "Double-tap at (x, y) in quick succession (two taps on Android, double-click on desktop).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "Screen X coordinate in pixels." },
+        y: { type: "number", description: "Screen Y coordinate in pixels." },
+        intervalMs: { type: "integer", description: "Delay between taps in ms on Android (default 60, range 0-250)." },
+      },
+      required: ["x", "y"],
+    },
+  },
+  {
+    name: "desktop_gesture",
+    description:
+      "Execute a touch gesture on Android (tap, double_tap, long_press, swipe, fling). Multi-touch gestures (pinch/zoom) are explicitly rejected as unsupported over adb shell input.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        type: {
+          type: "string",
+          enum: ["tap", "double_tap", "long_press", "swipe", "fling"],
+          description: "Gesture type.",
+        },
+        x: { type: "number", description: "Target X coordinate for tap, double_tap, or long_press." },
+        y: { type: "number", description: "Target Y coordinate for tap, double_tap, or long_press." },
+        x1: { type: "number", description: "Start X coordinate for swipe or fling." },
+        y1: { type: "number", description: "Start Y coordinate for swipe or fling." },
+        x2: { type: "number", description: "End X coordinate for swipe or fling." },
+        y2: { type: "number", description: "End Y coordinate for swipe or fling." },
+        durationMs: { type: "integer", description: "Gesture duration in ms (long_press min 500, swipe default 350, fling default 120)." },
+        intervalMs: { type: "integer", description: "Delay between taps in ms for double_tap (default 60)." },
+      },
+      required: ["type"],
     },
   },
   {
@@ -80,7 +133,7 @@ export const HOST_DESKTOP_TOOLS = [
   },
   {
     name: "desktop_drag",
-    description: "Press left mouse button at (x1, y1), drag to (x2, y2), and release.",
+    description: "Press left mouse button at (x1, y1), drag to (x2, y2), and release. On Android, performs a touch swipe over durationMs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -88,6 +141,7 @@ export const HOST_DESKTOP_TOOLS = [
         y1: { type: "number", description: "Start Y coordinate in pixels." },
         x2: { type: "number", description: "End X coordinate in pixels." },
         y2: { type: "number", description: "End Y coordinate in pixels." },
+        durationMs: { type: "integer", description: "Optional Android swipe duration in ms (default 350)." },
       },
       required: ["x1", "y1", "x2", "y2"],
     },
@@ -101,6 +155,7 @@ export const HOST_DESKTOP_TOOLS = [
         x: { type: "number", description: "Optional screen X coordinate to move to before scrolling." },
         y: { type: "number", description: "Optional screen Y coordinate to move to before scrolling." },
         deltaY: { type: "number", description: "Vertical scroll delta (positive = down, negative = up)." },
+        durationMs: { type: "integer", description: "Optional Android fling swipe duration in ms (default 120)." },
       },
       required: ["deltaY"],
     },

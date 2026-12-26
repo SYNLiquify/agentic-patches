@@ -18,6 +18,9 @@ const EXPECTED_TOOLS = [
   "desktop_screen_info",
   "desktop_screenshot",
   "desktop_click",
+  "desktop_long_press",
+  "desktop_double_tap",
+  "desktop_gesture",
   "desktop_move",
   "desktop_drag",
   "desktop_scroll",
@@ -103,7 +106,7 @@ test("host-desktop-mcp helpers and registerHostDesktopMcp config registration", 
   }
 });
 
-test("host-desktop-mcp JSON-RPC initialize, tools/list (all 16 tools), and desktop_screen_info", async () => {
+test("host-desktop-mcp JSON-RPC initialize, tools/list (all 19 tools), and desktop_screen_info", async () => {
   const backend = new HostDesktopBackend({ env: { PATH: process.env.PATH || "/usr/bin:/bin" } });
   const ctx = { backend, env: { PATH: process.env.PATH || "/usr/bin:/bin" } };
 
@@ -113,7 +116,7 @@ test("host-desktop-mcp JSON-RPC initialize, tools/list (all 16 tools), and deskt
     assert.equal(init.result.serverInfo.name, "host-desktop-mcp");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, ctx);
-    assert.equal(list.result.tools.length, 16);
+    assert.equal(list.result.tools.length, 19);
     assert.equal(list.result.tools.length, HOST_DESKTOP_TOOLS.length);
     const names = list.result.tools.map((t) => t.name);
     for (const expected of EXPECTED_TOOLS) {

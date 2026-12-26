@@ -151,8 +151,9 @@ export function verifyBearerToken(authHeader, expectedToken) {
 }
 
 export async function execReadOnly(bin, args = [], opts = {}) {
+  const execImpl = opts.execFile || execFileAsync;
   try {
-    const { stdout, stderr } = await execFileAsync(bin, args, {
+    const { stdout, stderr } = await execImpl(bin, args, {
       timeout: opts.timeout || EXEC_TIMEOUT_MS,
       maxBuffer: opts.maxBuffer || MAX_OUTPUT_BYTES,
       env: opts.env || process.env,
@@ -228,17 +229,19 @@ export async function collectDiagPing() {
   };
 }
 
-export async function collectSystemHealth() {
-  if (isAndroidRuntime()) {
+export async function collectSystemHealth(opts = {}) {
+  const env = opts.env || process.env;
+  const execOpts = opts.execFile ? { env, execFile: opts.execFile } : { env };
+  if (isAndroidRuntime(env, opts.platform)) {
     // Run sequentially so single-core TCG Android emulators do not thrash.
-    const model = await execAndroidShell(["getprop", "ro.product.model"]);
-    const release = await execAndroidShell(["getprop", "ro.build.version.release"]);
-    const abi = await execAndroidShell(["getprop", "ro.product.cpu.abi"]);
-    const up = await execAndroidShell(["uptime"]);
-    const load = await execAndroidShell(["cat", "/proc/loadavg"]);
-    const mem = await execAndroidShell(["head", "-n", "12", "/proc/meminfo"]);
-    const disk = await execAndroidShell(["df", "-h", "/data"]);
-    const battery = await execAndroidShell(["dumpsys", "battery"]);
+    const model = await execAndroidShell(["getprop", "ro.product.model"], execOpts);
+    const release = await execAndroidShell(["getprop", "ro.build.version.release"], execOpts);
+    const abi = await execAndroidShell(["getprop", "ro.product.cpu.abi"], execOpts);
+    const up = await execAndroidShell(["uptime"], execOpts);
+    const load = await execAndroidShell(["cat", "/proc/loadavg"], execOpts);
+    const mem = await execAndroidShell(["head", "-n", "12", "/proc/meminfo"], execOpts);
+    const disk = await execAndroidShell(["df", "-h", "/data"], execOpts);
+    const battery = await execAndroidShell(["dumpsys", "battery"], execOpts);
     return {
       ok: true,
       hostname: os.hostname(),
@@ -316,15 +319,17 @@ export async function collectSystemHealth() {
   };
 }
 
-export async function collectNetworkDiag() {
-  if (isAndroidRuntime()) {
-    const addrs = await execAndroidShell(["ip", "-4", "addr"]);
-    const routes = await execAndroidShell(["ip", "-4", "route"]);
-    let listeners = await execAndroidShell(["ss", "-tln"]);
-    if (!listeners.ok) listeners = await execAndroidShell(["netstat", "-tln"]);
-    const dns1 = await execAndroidShell(["getprop", "net.dns1"]);
-    const dns2 = await execAndroidShell(["getprop", "net.dns2"]);
-    const conn = await execAndroidShell(["dumpsys", "connectivity"]);
+export async function collectNetworkDiag(opts = {}) {
+  const env = opts.env || process.env;
+  const execOpts = opts.execFile ? { env, execFile: opts.execFile } : { env };
+  if (isAndroidRuntime(env, opts.platform)) {
+    const addrs = await execAndroidShell(["ip", "-4", "addr"], execOpts);
+    const routes = await execAndroidShell(["ip", "-4", "route"], execOpts);
+    let listeners = await execAndroidShell(["ss", "-tln"], execOpts);
+    if (!listeners.ok) listeners = await execAndroidShell(["netstat", "-tln"], execOpts);
+    const dns1 = await execAndroidShell(["getprop", "net.dns1"], execOpts);
+    const dns2 = await execAndroidShell(["getprop", "net.dns2"], execOpts);
+    const conn = await execAndroidShell(["dumpsys", "connectivity"], execOpts);
     const dnsServers = [dns1.output, dns2.output].filter(Boolean);
     if (dnsServers.length === 0 && conn.output) {
       const seen = new Set();
@@ -411,11 +416,13 @@ export async function collectNetworkDiag() {
   };
 }
 
-export async function collectAntigravityDiag() {
-  if (isAndroidRuntime()) {
-    const pkgs = await execAndroidShell(["pm", "list", "packages", "-3"]);
-    const acts = await execAndroidShell(["dumpsys", "activity", "activities"]);
-    const logcat = await execAndroidShell(["logcat", "-d", "-t", "30"]);
+export async function collectAntigravityDiag(opts = {}) {
+  const env = opts.env || process.env;
+  const execOpts = opts.execFile ? { env, execFile: opts.execFile } : { env };
+  if (isAndroidRuntime(env, opts.platform)) {
+    const pkgs = await execAndroidShell(["pm", "list", "packages", "-3"], execOpts);
+    const acts = await execAndroidShell(["dumpsys", "activity", "activities"], execOpts);
+    const logcat = await execAndroidShell(["logcat", "-d", "-t", "30"], execOpts);
     const resumed = (acts.output || "")
       .split(/\r?\n/)
       .filter((l) => /mResumedActivity|topResumedActivity|mFocusedApp/i.test(l))
@@ -513,9 +520,11 @@ export async function collectLogsDiag(params = {}) {
     throw new Error(`Invalid log source "${source}". Allowed: ${Array.from(ALLOWED_LOG_SOURCES).join(", ")}`);
   }
   const lines = Math.max(1, Math.min(200, Math.floor(Number(params?.lines) || 50)));
-  if (isAndroidRuntime()) {
+  const env = params?.env || process.env;
+  const execOpts = params?.execFile ? { env, execFile: params.execFile } : { env };
+  if (isAndroidRuntime(env, params?.platform)) {
     const filterArg = source === "dmesg-err" || source === "journal-user-err" ? "*:W" : "*:V";
-    const r = await execAndroidShell(["logcat", "-d", "-v", "time", "-t", String(lines), filterArg]);
+    const r = await execAndroidShell(["logcat", "-d", "-v", "time", "-t", String(lines), filterArg], execOpts);
     return { ok: r.ok, source, platform: "android", lines: (r.output || r.error || "").split(/\r?\n/) };
   }
   const home = os.homedir();
@@ -558,9 +567,11 @@ export async function collectLogsDiag(params = {}) {
 }
 
 export async function collectServicesDiag(params = {}) {
-  if (isAndroidRuntime()) {
-    const svcList = await execAndroidShell(["service", "list"]);
-    const actSvc = await execAndroidShell(["dumpsys", "activity", "services"]);
+  const env = params?.env || process.env;
+  const execOpts = params?.execFile ? { env, execFile: params.execFile } : { env };
+  if (isAndroidRuntime(env, params?.platform)) {
+    const svcList = await execAndroidShell(["service", "list"], execOpts);
+    const actSvc = await execAndroidShell(["dumpsys", "activity", "services"], execOpts);
     const out = {
       ok: true,
       hostname: os.hostname(),
@@ -575,7 +586,7 @@ export async function collectServicesDiag(params = {}) {
       if (!UNIT_NAME_RE.test(unitRaw)) {
         throw new Error(`Invalid systemd unit name: ${unitRaw}`);
       }
-      const status = await execAndroidShell(["dumpsys", "activity", "services", unitRaw]);
+      const status = await execAndroidShell(["dumpsys", "activity", "services", unitRaw], execOpts);
       out.unit = unitRaw;
       out.unitStatus = (status.output || status.error || "").split(/\r?\n/).slice(0, 30).join("\n");
     }
@@ -648,18 +659,13 @@ export async function collectControlStatus(controlPort = DEFAULT_CONTROL_BRIDGE_
 export async function notifyControlRequest(params = {}) {
   const reason = redactSecrets(String(params?.reason || "Agent requested desktop control access.")).slice(0, 220);
   const summary = "Antigravity Control Request";
-  if (isAndroidRuntime()) {
-    const res = await execAndroidShell([
-      "cmd",
-      "notification",
-      "post",
-      "-S",
-      "bigtext",
-      "-t",
-      summary,
-      "agy_control_req",
-      reason,
-    ]);
+  const env = params?.env || process.env;
+  const execOpts = params?.execFile ? { env, execFile: params.execFile } : { env };
+  if (isAndroidRuntime(env, params?.platform)) {
+    const res = await execAndroidShell(
+      ["cmd", "notification", "post", "-S", "bigtext", "-t", summary, "agy_control_req", reason],
+      execOpts
+    );
     if (res.ok) {
       return {
         ok: true,
@@ -667,7 +673,7 @@ export async function notifyControlRequest(params = {}) {
         note: "Android notification posted via cmd notification (control NOT enabled automatically).",
       };
     }
-    const termux = await execReadOnly("termux-notification", ["--title", summary, "--content", reason]);
+    const termux = await execReadOnly("termux-notification", ["--title", summary, "--content", reason], execOpts);
     return {
       ok: true,
       notified: termux.ok,
@@ -705,6 +711,9 @@ export async function promptControlConsent({
   reason = "Agent requested interactive desktop control access.",
   durationMin = 15,
   timeoutMs = 60_000,
+  env = process.env,
+  platform = process.platform,
+  execFile: execFileImpl,
 } = {}) {
   const safeReason = redactSecrets(String(reason || "")).trim().slice(0, 320);
   const clampedMin = Math.max(1, Math.min(60, Math.round(Number(durationMin) || 15)));
@@ -714,8 +723,9 @@ export async function promptControlConsent({
     `Reason: ${safeReason}\n\n` +
     `Allow launching host-desktop-mcp bridge (127.0.0.1:${DEFAULT_CONTROL_BRIDGE_PORT})?`;
 
-  if (isAndroidRuntime()) {
-    const res = await execReadOnly("termux-dialog", ["confirm", "-t", title, "-i", body], { timeout: timeoutMs });
+  if (isAndroidRuntime(env, platform)) {
+    const execOpts = execFileImpl ? { timeout: timeoutMs, env, execFile: execFileImpl } : { timeout: timeoutMs, env };
+    const res = await execReadOnly("termux-dialog", ["confirm", "-t", title, "-i", body], execOpts);
     if (res.ok) {
       try {
         const parsed = JSON.parse(res.output || "{}");
