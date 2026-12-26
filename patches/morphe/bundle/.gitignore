@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+build/
+patches/build/
+extensions/extension/build/
+local.properties
+patches-list.json
+patches-bundle.json

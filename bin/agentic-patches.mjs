@@ -14,6 +14,7 @@ import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
 import { applyClaudePatches, getClaudeStatus, inspectClaudeDesktopDisplay, restoreClaudePatches } from "../patches/claude/index.mjs";
 import { applyOpenCodePatches, getOpenCodeStatus, restoreOpenCodePatches } from "../patches/opencode/index.mjs";
+import { applyMorphePatches, getMorpheStatus, restoreMorphePatches } from "../patches/morphe/index.mjs";
 import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
 import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
@@ -32,9 +33,9 @@ function printHelp() {
   console.log(`agentic-patches - Cross-platform patch manager for Antigravity, Claude and OpenCode
 
 Usage:
-  agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]
-  agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
+  agentic-patches status [--json] [--morphe-only]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only|--morphe-only] [--skip-ls]
+  agentic-patches restore [--antigravity-only|--claude-only|--opencode-only|--morphe-only]
   agentic-patches update [--check]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
 
@@ -72,7 +73,29 @@ function getFlagValue(argv, flag) {
 
 async function cmdStatus(argv) {
   const asJson = argv.includes("--json");
+  const morpheOnly = argv.includes("--morphe-only");
   const cfg = loadConfig();
+  const morphe = getMorpheStatus();
+
+  if (morpheOnly) {
+    const payload = {
+      platform: getPlatform(),
+      configDir: getConfigDir(),
+      dataDir: getDataDir(),
+      morphe,
+      repo: cfg.repo,
+    };
+    if (asJson) {
+      console.log(JSON.stringify(payload, null, 2));
+      return 0;
+    }
+    console.log(`Platform: ${payload.platform} | Repo: ${cfg.repo}`);
+    console.log(
+      `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, bundle=${morphe.mppExists ? morphe.mppPath : "not built"} (stale=${morphe.bundleStale}), apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
+    );
+    return 0;
+  }
+
   const antigravity = getAntigravityStatus();
   const claude = getClaudeStatus();
   const claudeDisplay = inspectClaudeDesktopDisplay();
@@ -88,6 +111,7 @@ async function cmdStatus(argv) {
     claude,
     claudeDisplay,
     opencode,
+    morphe,
     prompt,
     stickers: {
       checked: stickers.checked,
@@ -134,6 +158,9 @@ async function cmdStatus(argv) {
   }
   console.log(`OpenCode Desktop plugin: ${opencode.installed ? "installed" : "not installed"}`);
   console.log(
+    `Morphe: cliJar=${morphe.cliJar.exists ? morphe.cliJar.path : "missing"}, bundle=${morphe.mppExists ? "built" : "not built"}, apks=${morphe.discoveredApks.length}, patched=${morphe.patchedCount}`
+  );
+  console.log(
     `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
   );
   console.log(
@@ -147,19 +174,20 @@ async function cmdApply(argv) {
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
   const opencodeOnly = argv.includes("--opencode-only");
+  const morpheOnly = argv.includes("--morphe-only");
   const skipLs = argv.includes("--skip-ls");
-  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
-    throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
+  if ([agyOnly, claudeOnly, opencodeOnly, morpheOnly].filter(Boolean).length > 1) {
+    throw new Error("Choose only one of --antigravity-only, --claude-only, --opencode-only or --morphe-only");
   }
 
   const results = {};
-  if (!claudeOnly && !opencodeOnly) {
+  if (!claudeOnly && !opencodeOnly && !morpheOnly) {
     results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
   }
-  if (!agyOnly && !opencodeOnly) {
+  if (!agyOnly && !opencodeOnly && !morpheOnly) {
     results.claude = applyClaudePatches({ liveOnly });
   }
-  if (!agyOnly && !claudeOnly) {
+  if (!agyOnly && !claudeOnly && !morpheOnly) {
     try {
       results.opencode = applyOpenCodePatches();
     } catch (err) {
@@ -172,7 +200,19 @@ async function cmdApply(argv) {
       };
     }
   }
-  if (!claudeOnly && !opencodeOnly) {
+  if (!agyOnly && !claudeOnly && !opencodeOnly) {
+    try {
+      results.morphe = applyMorphePatches();
+    } catch (err) {
+      if (morpheOnly) throw err;
+      results.morphe = {
+        applied: false,
+        skipped: true,
+        error: String(err?.message || err),
+      };
+    }
+  }
+  if (!claudeOnly && !opencodeOnly && !morpheOnly) {
     try {
       const stickerDir = path.join(getAntigravityPatchDir(), "stickers");
       const stickersJsonPath = path.join(stickerDir, "stickers.json");
@@ -193,7 +233,7 @@ async function cmdApply(argv) {
       results.stickers = { error: String(err?.message || err) };
     }
   }
-  if (!opencodeOnly) {
+  if (!opencodeOnly && !morpheOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
     results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });
     try {
@@ -208,7 +248,7 @@ async function cmdApply(argv) {
     results.vibeosMcp = registerVibeosMcp({ includeClaude: !agyOnly });
   }
   const cfg = loadConfig();
-  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
+  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly && !morpheOnly) {
     results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
   }
   console.log(JSON.stringify(results, null, 2));
@@ -219,18 +259,22 @@ async function cmdRestore(argv) {
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
   const opencodeOnly = argv.includes("--opencode-only");
-  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
+  const morpheOnly = argv.includes("--morphe-only");
+  if ([agyOnly, claudeOnly, opencodeOnly, morpheOnly].filter(Boolean).length > 1) {
     throw new Error("Choose only one patch target");
   }
   const results = {};
-  if (!claudeOnly && !opencodeOnly) {
+  if (!claudeOnly && !opencodeOnly && !morpheOnly) {
     results.antigravity = restoreAntigravityPatches();
   }
-  if (!agyOnly && !opencodeOnly) {
+  if (!agyOnly && !opencodeOnly && !morpheOnly) {
     results.claude = restoreClaudePatches();
   }
-  if (!agyOnly && !claudeOnly) {
+  if (!agyOnly && !claudeOnly && !morpheOnly) {
     results.opencode = restoreOpenCodePatches();
+  }
+  if (!agyOnly && !claudeOnly && !opencodeOnly) {
+    results.morphe = restoreMorphePatches();
   }
   console.log(JSON.stringify(results, null, 2));
   return 0;
